@@ -75,7 +75,7 @@ const handler = async (m, { conn }) => {
       (s.release_date ? `*📅 الإصدار:* ${s.release_date}\n` : '') +
       (s.timecode ? `*⏱️ مكان المقطع:* ${s.timecode}\n` : '') +
       (links.length ? `\n${links.join('\n')}\n` : '') +
-      `\n_لتحميلها: .يوت ${s.title} ${s.artist}_\n\n${FOOTER}`
+      `\n_لتحميلها: .شغل ${s.title} ${s.artist}_\n\n${FOOTER}`
     await reply(text)
     await conn.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
   } catch (e) {
