@@ -5,6 +5,29 @@ const GITHUB_TOKEN  = process.env.GITHUB_TOKEN;
 const GITHUB_REPO   = process.env.GITHUB_REPO || 'mohab3mkhh/sukuna';
 const GITHUB_BRANCH = 'main';
 
+// 🔒 الأمر ده لرقم واحد بس (مش لكل المطورين ولا للمنصّبين)
+const OWNER_NUMBER = '201036547166';
+const dig = j => String(j || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+
+async function isSuperOwner(m, conn) {
+  const k = m.key || {};
+  const cands = [m.sender, k.participant, k.participantAlt, k.participantPn];
+  // في الخاص من شخص تاني، الـ remoteJid هو المرسل نفسه (مش لو الرسالة من البوت نفسه عشان ما ينخدعش بالمستلم)
+  if (!m.isGroup && !k.fromMe && !m.fromMe) cands.push(k.remoteJid, k.remoteJidAlt);
+  if (cands.some(j => dig(j) === OWNER_NUMBER)) return true;
+
+  // لو المرسل ظاهر بـ LID (رقم مخفي) نجيب رقمه الحقيقي من بيانات الجروب
+  if (m.isGroup && cands.some(j => String(j || '').endsWith('@lid'))) {
+    try {
+      const meta = await conn.groupMetadata(m.chat);
+      const ids = cands.filter(Boolean).map(dig);
+      const p = (meta.participants || []).find(p => [p.id, p.lid, p.jid].some(x => x && ids.includes(dig(x))));
+      if (p && [p.phoneNumber, p.jid, p.id].some(x => x && String(x).endsWith('@s.whatsapp.net') && dig(x) === OWNER_NUMBER)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 const reply = async (m, conn, text) => {
   await conn.sendMessage(m.chat, { text }, { quoted: m });
 };
@@ -55,6 +78,9 @@ const deleteFromGithub = async (filePath) => {
 };
 
 const handler = async (m, { conn, text, usedPrefix, command }) => {
+  if (!(await isSuperOwner(m, conn))) {
+    return reply(m, conn, '❌ هذا الأمر خاص بالمطور الأساسي فقط.');
+  }
   if (!text) throw `〘 ❗ 〙 يرجى إدخال اسم الملف`;
 
   const q = m.quoted || m;
@@ -107,4 +133,3 @@ handler.command = ['احفظ', 'امسح'];
 handler.owner = true;
 
 export default handler;
-  
