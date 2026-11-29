@@ -44,7 +44,7 @@ const handler = async (m, { conn, usedPrefix = '.', command = 'تهكير' }) =>
             `تم سحب كافة البيانات بنجاح من جهاز @${username}!\n\n` +
             `يُرجى عدم تسجيل الخروج أو إطفاء الهاتف...\n\n` +
  
-        ))
+        )
     } catch (e) {
         console.error('[تهكير]', e?.message || e)
     }
