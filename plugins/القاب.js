@@ -7,44 +7,13 @@
 //  .مسح_لقب         (بمنشن أو رد) ← حذف لقب بالأمر (للأدمن)
 //
 //  • اللقب خاص بالجروب ده بس (متخزّن في بيانات الجروب).
-//  • الصورة: بيستخدم أمر بينترست بتاعك لو لقاه محمّل (أي بلجن أمره بينترست/pinterest/pin)، وإلا بيبحث مباشرة في بينترست.
+//  • الصورة: نفس مصادر أمر بينتر (بينترست مباشرة + scraper + APIs) وبيترجم اللقب العربي للإنجليزي.
 //  • الأزرار بتشتغل للأدمن بس.
 
 import fs from 'fs'
 import path from 'path'
-import * as baileys from '@whiskeysockets/baileys'
-
-// نفس طريقة lib/buttons.js بس بنضيف منشن حقيقي جوه البطاقة (sendButtons الأصلية مبتدعمش المنشن)
-const pick = k => baileys[k] ?? baileys.default?.[k]
-const proto = pick('proto')
-const generateWAMessageFromContent = pick('generateWAMessageFromContent')
-const prepareWAMessageMedia = pick('prepareWAMessageMedia')
-
-async function sendButtons(conn, jid, { text = '', footer = '', image, buttons = [], quoted, mentions = [] } = {}) {
-  let imageMessage = null
-  if (image) {
-    const src = Buffer.isBuffer(image) ? { image } : { image: image.url ? { url: image.url } : image }
-    imageMessage = (await prepareWAMessageMedia(src, { upload: conn.waUploadToServer })).imageMessage
-  }
-  const IM = proto.Message.InteractiveMessage
-  const interactiveMessage = IM.create({
-    body: IM.Body.create({ text }),
-    footer: IM.Footer.create({ text: footer }),
-    header: IM.Header.create({ title: '', hasMediaAttachment: !!imageMessage, ...(imageMessage ? { imageMessage } : {}) }),
-    nativeFlowMessage: IM.NativeFlowMessage.create({
-      buttons: buttons.map(b => ({ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: b.text, id: String(b.id ?? b.text) }) })),
-      messageParamsJson: '',
-    }),
-    contextInfo: { mentionedJid: mentions },
-  })
-  const msg = generateWAMessageFromContent(jid, {
-    viewOnceMessage: { message: { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 }, interactiveMessage } },
-  }, { userJid: conn.user?.id, quoted })
-  const biz = { tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }
-  const bot = { tag: 'bot', attrs: { biz_bot: '1' } }
-  await conn.relayMessage(jid, msg.message, { messageId: msg.key.id, additionalNodes: String(jid).endsWith('@g.us') ? [biz] : [biz, bot] })
-  return msg
-}
+import axios from 'axios'
+import * as BL from '../lib/buttons.js'   // lib/buttons.js بتاعك (sendButtons + btn لو موجود)
 
 const FOOTER = '⛩️ SUKUNA BOT ⛩️'
 const MAX_TITLE = 30
@@ -90,112 +59,134 @@ async function checkAdmin(conn, m, extra) {
   } catch { return false }
 }
 
-/* ───────────── البحث عن صورة (أمر بينترست بتاعك ← وإلا بينترست مباشرة) ───────────── */
-const matchesCmd = (plug, words) => {
-  const c = plug?.command
-  const list = Array.isArray(c) ? c : c ? [c] : []
-  return list.some(x => words.some(w => x instanceof RegExp ? x.test(w) : String(x).toLowerCase() === w))
+/* ───────────── البحث عن صورة (نفس مصادر أمر بينتر بتاعك) ───────────── */
+const cleanUrl = u => (typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : '')
+const shuffle = arr => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]] } return a }
+
+async function collect(fns, ms, tag) {
+  const settled = await Promise.all(fns.map(([name, fn]) =>
+    Promise.race([Promise.resolve().then(fn), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))])
+      .catch(e => { console.log(`[ألقاب:${tag}:${name}] ${e?.message || e}`); return [] })))
+  return settled.flat()
 }
 
-// بنشغّل بلجن بينترست بتاعك بـ "conn مزيّف" يلتقط الصورة بدل ما يبعتها في الجروب
-async function viaUserPlugin(conn, m, query) {
-  const words = ['بينترست', 'بنترست', 'pinterest', 'pin']
-  const entry = Object.entries(global.plugins || {}).find(([file, p]) => !/القاب/.test(file) && matchesCmd(p, words))
-  if (!entry) return null
-  const [file, plug] = entry
-  let resolveCap
-  const captured = new Promise(r => (resolveCap = r))
-  const take = v => {
-    if (!v) return
-    if (Buffer.isBuffer(v)) return resolveCap({ buffer: v })
-    if (typeof v === 'string' && /^https?:/.test(v)) return resolveCap({ url: v })
-    if (v.url && /^https?:/.test(v.url)) return resolveCap({ url: v.url })
-  }
-  const ghost = new Proxy(conn, {
-    get(t, prop) {
-      if (prop === 'sendMessage') return async (jid, content) => {
-        if (content?.image) take(content.image)
-        else if (Array.isArray(content?.album)) take(content.album.find(a => a.image)?.image)
-        return { key: { id: 'GHOST' } }
-      }
-      if (prop === 'sendFile') return async (jid, file2) => { take(file2); return { key: { id: 'GHOST' } } }
-      if (prop === 'relayMessage' || prop === 'sendPresenceUpdate' || prop === 'reply') return async () => ({ key: { id: 'GHOST' } })
-      const v = t[prop]
-      return typeof v === 'function' ? v.bind(t) : v
+async function pinterestDirect(query) {
+  const data = { options: { query, scope: 'pins', page_size: 50, no_fetch_context_on_resource: false }, context: {} }
+  const res = await axios.get('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+    params: { source_url: `/search/pins/?q=${query}`, data: JSON.stringify(data), _: Date.now() },
+    headers: {
+      'User-Agent': UA, Accept: 'application/json, text/javascript, */*, q=0.01', 'Accept-Language': 'en-US,en;q=0.9',
+      'X-Requested-With': 'XMLHttpRequest', 'X-Pinterest-AppState': 'active', 'X-Pinterest-PWS-Handler': 'www/search/[scope].js',
     },
+    timeout: 20000,
   })
-  const fakeM = Object.create(m)
-  Object.assign(fakeM, { text: query, quoted: undefined, reply: async () => ({ key: { id: 'GHOST' } }), react: async () => {} })
-  const args = query.split(/\s+/).filter(Boolean)
-  const run = (async () => {
-    try {
-      await plug.call(ghost, fakeM, {
-        conn: ghost, args, _args: args, text: query, usedPrefix: '.', command: 'بينترست',
-        isROwner: true, isOwner: true, isAdmin: true, isBotAdmin: true, isPrems: true,
-        participants: [], user: {}, chat: {}, settings: {},
-      })
-    } catch (e) { console.log('[ألقاب] بلجن بينترست فشل:', file, e?.message) }
-    return null
-  })()
-  return Promise.race([captured, run, sleep(35_000).then(() => null)])
+  return res?.data?.resource_response?.data?.results || []
 }
 
-// بحث مباشر في بينترست (احتياطي)
-async function pinterestDirect(q) {
-  const src = `/search/pins/?q=${encodeURIComponent(q)}&rs=typed`
-  const data = { options: { isPrefetch: false, query: q, scope: 'pins', no_fetch_context_on_resource: false }, context: {} }
-  const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(src)}&data=${encodeURIComponent(JSON.stringify(data))}&_=${Date.now()}`
-  const r = await fetch(url, {
-    headers: { 'user-agent': UA, 'x-requested-with': 'XMLHttpRequest', accept: 'application/json', 'x-pinterest-appstate': 'active' },
-    signal: AbortSignal.timeout(20_000),
-  })
-  const j = await r.json()
-  const urls = (j?.resource_response?.data?.results || [])
-    .map(x => x?.images?.orig?.url || x?.images?.['736x']?.url).filter(Boolean).slice(0, 10)
-  if (!urls.length) return null
-  return { url: urls[Math.floor(Math.random() * urls.length)] }
+const TR_CACHE = new Map()
+async function translateToEn(text) {
+  if (!/[؀-ۿ]/.test(text)) return null
+  if (TR_CACHE.has(text)) return TR_CACHE.get(text)
+  let out = null
+  try {
+    const mod = await import('@vitalets/google-translate-api')
+    const tr = mod.translate || mod.default
+    const r = await Promise.race([tr(text, { to: 'en' }), sleep(8000).then(() => { throw new Error('timeout') })])
+    out = String(r?.text || '').trim() || null
+  } catch (e) { console.log('[ألقاب:ترجمة]', e?.message || e) }
+  TR_CACHE.set(text, out)
+  return out
 }
 
+async function searchImageUrls(query) {
+  const en = await translateToEn(query)
+  const queries = [...new Set([query, en].filter(Boolean))]
+  const sources = []
+  for (const q of queries) {
+    sources.push(
+      [`direct(${q.slice(0, 10)})`, async () => (await pinterestDirect(q)).map(p => cleanUrl(p?.images?.orig?.url || p?.images?.['736x']?.url)).filter(Boolean)],
+      [`scraper(${q.slice(0, 10)})`, async () => {
+        const scraper = await import('../lib/scraper.js')
+        const r = await scraper.pinterest.search(q, 30)
+        return (r?.result?.pins || []).map(pin => cleanUrl(pin?.media?.images?.orig?.url)).filter(Boolean)
+      }],
+      [`siputzx(${q.slice(0, 10)})`, async () => {
+        const res = await axios.get(`https://api.siputzx.my.id/api/s/pinterest?query=${encodeURIComponent(q)}`, { timeout: 15000 })
+        return (Array.isArray(res?.data?.data) ? res.data.data : []).map(r => cleanUrl(r?.images_url)).filter(Boolean)
+      }],
+      [`dorratz(${q.slice(0, 10)})`, async () => {
+        const res = await axios.get(`https://api.dorratz.com/v2/pinterest?q=${encodeURIComponent(q)}`, { timeout: 15000 })
+        return (Array.isArray(res?.data) ? res.data : []).map(r => cleanUrl(r?.image)).filter(Boolean)
+      }],
+      [`vercel(${q.slice(0, 10)})`, async () => {
+        const res = await axios.get(`https://pinterest-api-one.vercel.app/?q=${encodeURIComponent(q)}`, { timeout: 15000 })
+        return (Array.isArray(res?.data?.images) ? res.data.images : []).map(cleanUrl).filter(Boolean)
+      }],
+    )
+  }
+  return [...new Set(await collect(sources, 18000, 'صور'))]
+}
+
+async function downloadImage(url) {
+  const r = await axios.get(url, { responseType: 'arraybuffer', timeout: 25000, maxContentLength: 15 * 1024 * 1024, headers: { 'User-Agent': UA, Referer: 'https://www.pinterest.com/' } })
+  const buf = Buffer.from(r.data)
+  if (buf.length < 2000) throw new Error('صورة صغيرة جداً')
+  return buf
+}
+
+// بيرجّع { url, buffer } (بنحمّل الصورة فعلياً عشان نضمن إنها شغالة وتتبعت زي ما هي)
 async function findImage(conn, m, query) {
-  try { const r = await viaUserPlugin(conn, m, query); if (r) return r } catch (e) { console.log('[ألقاب] بينترست بتاعك:', e?.message) }
-  try { return await pinterestDirect(query) } catch (e) { console.log('[ألقاب] بينترست المباشر:', e?.message) }
+  let urls = []
+  try { urls = await searchImageUrls(query) } catch (e) { console.log('[ألقاب] البحث فشل:', e?.message) }
+  console.log(`[ألقاب] "${query}" ← ${urls.length} نتيجة`)
+  for (const url of shuffle(urls).slice(0, 6)) {
+    try { return { url, buffer: await downloadImage(url) } } catch (e) { console.log('[ألقاب] تحميل الصورة فشل:', e?.message) }
+  }
   return null
 }
 
-// نحوّل نتيجة البحث لحاجة نقدر نخزّنها: رابط، أو ملف على القرص (لو الصورة جت Buffer)
+// نخزّن الصورة كملف (عشان تفضل) + الرابط
 function stash(chatId, key, img) {
   if (!img) return {}
-  if (img.url) return { imgUrl: img.url }
+  const out = {}
+  if (img.url) out.imgUrl = img.url
   try {
     fs.mkdirSync(IMG_DIR, { recursive: true })
     const file = path.join(IMG_DIR, `${digits(chatId)}_${key}.jpg`)
     fs.writeFileSync(file, img.buffer)
-    return { imgFile: file }
-  } catch { return {} }
+    out.imgFile = file
+  } catch {}
+  return out
 }
-function loadImg(rec) {
-  if (rec?.imgUrl) return { url: rec.imgUrl }
+async function loadImg(rec) {
   if (rec?.imgFile) { try { return fs.readFileSync(rec.imgFile) } catch {} }
+  if (rec?.imgUrl) { try { return await downloadImage(rec.imgUrl) } catch {} }
   return null
 }
 
-/* ───────────── إرسال البطاقة (صورة + أزرار) ───────────── */
-async function sendCard(conn, m, { text, mentions, image, buttons }) {
+/* ───────────── إرسال البطاقة (lib/buttons.js) ───────────── */
+// نفس طريقة أمر بينتر: لو lib فيه btn بنستخدمه، وإلا زرار quick_reply خام
+function quick(text, id) {
+  const btn = BL.btn
+  const name = ['quickReply', 'quick_reply', 'reply', 'quick', 'button', 'cta_reply'].find(k => typeof btn?.[k] === 'function')
+    || Object.keys(btn || {}).find(k => /quick|reply/i.test(k) && typeof btn[k] === 'function')
+  if (name) return btn[name](text, id)
+  return { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: text, id: String(id) }) }
+}
+
+// image = Buffer (أو null) ← الصورة بتتبعت كهيدر للأزرار
+async function sendCard(conn, m, { text, image, buttons }) {
+  const send = BL.sendButtons || BL.default
   try {
-    if (!image) throw new Error('no-image')
-    // أزرار + صورة في الهيدر
-    const card = await sendButtons(conn, m.chat, { text, footer: FOOTER, image, buttons, quoted: m, mentions })
-    return card
+    return await send(conn, m.chat, {
+      title: '', subtitle: '', text, footer: FOOTER, image: image || undefined,
+      buttons: buttons.map(b => quick(b.text, b.id)), quoted: m,
+    }, m)
   } catch (e) {
-    // لو الأزرار/الصورة فشلت: صورة بكابشن، وبعدها الأوامر مكتوبة
+    console.error('[ألقاب] الأزرار فشلت:', e?.message || e)
     const hint = '\n\n' + buttons.map(b => `• ${b.text}: ${b.id}`).join('\n')
-    if (image) {
-      try {
-        const src = Buffer.isBuffer(image) ? image : { url: image.url }
-        return await conn.sendMessage(m.chat, { image: src, caption: text + hint, mentions }, { quoted: m })
-      } catch {}
-    }
-    return conn.sendMessage(m.chat, { text: text + hint, mentions }, { quoted: m })
+    if (image) { try { return await conn.sendMessage(m.chat, { image, caption: text + hint }, { quoted: m }) } catch {} }
+    return conn.sendMessage(m.chat, { text: text + hint }, { quoted: m })
   }
 }
 
@@ -224,10 +215,13 @@ async function applyNick(conn, m, info, targetJid, rawTitle, usedPrefix) {
   persist()
 
   const num = norm(who.jid)
-  await sendCard(conn, m, {
-    text: `*「 تسجيل لقب 」*\n\n👤 تم تسجيل لقب @${num}\n👑 اللقب: *${title}*\n\n${img ? '' : '⚠️ ملقتش صورة للقب ده.\n\n'}اضغط *تأكيد* لتثبيت اللقب، أو *حذف* لإلغائه.`,
+  await conn.sendMessage(m.chat, {
+    text: `*「 تسجيل لقب 」*\n\n👤 تم تسجيل لقب @${num}\n👑 اللقب: *${title}*${img ? '' : '\n\n⚠️ ملقتش صورة للقب ده.'}`,
     mentions: [who.jid],
-    image: img?.buffer || img || null,
+  }, { quoted: m })
+  await sendCard(conn, m, {
+    text: `👑 *${title}*\n\nاضغط *تأكيد* لتثبيت اللقب، أو *حذف* لإلغائه.`,
+    image: img?.buffer || null,
     buttons: [
       { id: `${usedPrefix}لقب_تاكيد ${who.key}`, text: 'تأكيد ✅' },
       { id: `${usedPrefix}لقب_حذف ${who.key}`, text: 'حذف 🗑️' },
@@ -269,14 +263,14 @@ const handler = async (m, extra = {}) => {
     const num = norm(who.jid)
     if (!rec) return say(`*「 اللقب 」*\n\n👤 @${num}\n\nمفيش لقب مسجّل للشخص ده في الجروب.${'\n\n'}> ${FOOTER}`, [who.jid])
 
-    let image = loadImg(rec)
+    let image = await loadImg(rec)
     if (!image) {   // الصورة اتمسحت (ريستارت/ديبلوي) ← نجيب غيرها ونحفظها
       const img = await findImage(conn, m, rec.title)
-      if (img) { Object.assign(rec, stash(m.chat, who.key, img)); persist(); image = img.buffer || img }
+      if (img) { Object.assign(rec, stash(m.chat, who.key, img)); persist(); image = img.buffer }
     }
+    await say(`*「 اللقب 」*\n\n👤 @${num}\n👑 اللقب: *${rec.title}* ${rec.confirmed ? '✅' : '⏳'}`, [who.jid])
     return sendCard(conn, m, {
-      text: `*「 اللقب 」*\n\n👤 @${num}\n👑 اللقب: *${rec.title}* ${rec.confirmed ? '✅' : '⏳'}`,
-      mentions: [who.jid],
+      text: `👑 *${rec.title}*`,
       image,
       buttons: [
         { id: `${usedPrefix}لقب_تغيير ${who.key}`, text: 'تغيير اللقب ✏️' },
