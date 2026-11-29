@@ -43,7 +43,7 @@ const handler = async (m, { conn, usedPrefix = '.', command = 'تهكير' }) =>
             `${decorateTitle('⚠️ تم الاختراق بنجاح ⚠️')}\n\n` +
             `تم سحب كافة البيانات بنجاح من جهاز @${username}!\n\n` +
             `يُرجى عدم تسجيل الخروج أو إطفاء الهاتف...\n\n` +
-            `😂 مقلب يا وحش! ده مجرد هزار ومفيش حاجة اتسحبت.`
+ `
         ))
     } catch (e) {
         console.error('[تهكير]', e?.message || e)
