@@ -1,5 +1,5 @@
 // plugins/fakehack.js
-// 😈 .تهكير @منشن  — مقلب تهكير وهمي (مجرد أنيميشن، مفيش أي اختراق حقيقي)
+// 😈 .تهكير @منشن  — تهكير وهمي (أنيميشن فقط، مفيش أي اختراق حقيقي)
 // SUKUNA BOT / MOHAB
 
 const decorateTitle = title => `『 ${title} 』`
@@ -42,7 +42,8 @@ const handler = async (m, { conn, usedPrefix = '.', command = 'تهكير' }) =>
         await edit(withCredit(
             `${decorateTitle('⚠️ تم الاختراق بنجاح ⚠️')}\n\n` +
             `تم سحب كافة البيانات بنجاح من جهاز @${username}!\n\n` +
-            `يُرجى عدم تسجيل الخروج أو إطفاء الهاتف...\n\n` +
+            `يُرجى عدم تسجيل الخروج أو إطفاء الهاتف... 😈`
+        ))
     } catch (e) {
         console.error('[تهكير]', e?.message || e)
     }
