@@ -57,7 +57,9 @@ function botReason(m) {
     if (id.startsWith('BAE5')) return 'BAE5'                       // Baileys (أي طول)
     if (id.startsWith('NJX-')) return 'NJX-'
     if (id.startsWith('B24E') && id.length === 20) return 'B24E'
-    if (id.startsWith('3EB0') && id.length === 22 && process.env.ANTIBOT_3EB0_22 !== '0') return '3EB0 بطول 22 (نفس قاعدة isBaileys في البوت)'
+    // ⚠️ 3EB0 بطول 22 هو نفس شكل id بتاع واتساب ويب/الديسكتوب (اللابتوب) — كان بيطرد ناس حقيقيين، فمقفول افتراضياً.
+    //    لو عايزه تفعّله (بيحتمل يطرد مستخدمي الويب): ANTIBOT_3EB0_22=1
+    if (id.startsWith('3EB0') && id.length === 22 && process.env.ANTIBOT_3EB0_22 === '1') return '3EB0 بطول 22 (مفعّل يدوياً)'
     if (id.startsWith('3EB0') && id.length >= 30) return '3EB0 طويل (Baileys الجديدة، 40 حرف)'
     if (id.startsWith('SUKUNA') || id.startsWith('MOHAB')) return 'SUKUNA/MOHAB'
     // رسايل الأزرار/القوايم/الإعلانات التفاعلية: البشر مايقدروش يبعتوها
