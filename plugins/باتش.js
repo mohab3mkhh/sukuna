@@ -9,7 +9,7 @@ const IMAGE = path.join(process.cwd(), 'boobs.jpg')
 const handler = async (m, { conn }) => {
     if (!fs.existsSync(IMAGE)) {
         return conn.sendMessage(m.chat, {
-            text: '❌ الصورة مش موجودة، تأكد من وجود doma.jpg في المجلد الرئيسي للبوت.'
+            text: '❌ الصورة مش موجودة، تأكد من وجود boobs.jpg في المجلد الرئيسي للبوت.'
         }, { quoted: m })
     }
 
