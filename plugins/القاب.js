@@ -17,6 +17,7 @@ import * as BL from '../lib/buttons.js'   // lib/buttons.js بتاعك (sendButt
 
 const FOOTER = '⛩️ SUKUNA BOT ⛩️'
 const MAX_TITLE = 30
+const NICK_DEBUG = true   // يبعت سبب فشل ButtonV2 في الشات (خليه false بعد ما تتأكد إن الأزرار اشتغلت)
 const AWAIT_MS = 2 * 60_000
 const IMG_DIR = path.join(process.cwd(), 'nick_images')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
@@ -203,17 +204,27 @@ function withMentions(conn, jids) {
 // ② lib/buttons.js (احتياطي): بيستخدم الصورة كـ Buffer
 // الرسالة كلها (صورة + نص + أزرار) رسالة واحدة
 async function sendCard(conn, m, { text, image, imageUrl, buttons, mentions = [] }) {
-  // ① الشكل الجديد (زي القائمة): ButtonV2 = أزرار تحت الرسالة + صورة في الهيدر + منشن حقيقي + رد على رسالة الأمر
+  // ① الشكل الجديد (زي القائمة): ButtonV2 = أزرار تحت الرسالة + صورة في الهيدر + منشن حقيقي
+  let v2err = null
   try {
     const { ButtonV2 } = await import('../core/NIXCODE.js')
-    const card = new ButtonV2(conn).setBody(text).setFooter(FOOTER)
-    if (mentions.length) card.setContextInfo({ mentionedJid: mentions })
-    const thumb = image || imageUrl
-    if (thumb) card.setThumbnail(thumb)
-    for (const b of buttons) card.addButton(b.text, b.id)
-    return await card.send(m.chat, { quoted: m })
+    const build = () => {
+      const card = new ButtonV2(conn).setBody(text).setFooter(FOOTER)
+      if (mentions.length) card.setContextInfo({ mentionedJid: mentions })
+      const thumb = image || imageUrl
+      if (thumb) card.setThumbnail(thumb)
+      for (const b of buttons) card.addButton(b.text, b.id)
+      return card
+    }
+    try { return await build().send(m.chat, { quoted: m }) }            // برد على رسالة الأمر
+    catch (e1) {
+      console.error('[ألقاب] ButtonV2 (مع quoted) فشل:', e1?.stack || e1)
+      return await build().send(m.chat)                                 // زي القائمة بالظبط من غير quoted
+    }
   } catch (e) {
-    console.error('[ألقاب] ButtonV2 فشل، هجرّب lib/buttons:', e?.message || e)
+    v2err = e
+    console.error('[ألقاب] ButtonV2 فشل، هجرّب lib/buttons:', e?.stack || e)
+    if (NICK_DEBUG) await conn.sendMessage(m.chat, { text: `⚠️ [ألقاب-debug] ButtonV2 فشل:\n${String(e?.stack || e?.message || e).slice(0, 600)}` }).catch(() => {})
   }
   const send = BL.sendButtons || BL.default
   try {
