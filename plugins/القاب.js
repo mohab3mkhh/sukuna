@@ -199,18 +199,19 @@ function withMentions(conn, jids) {
   })
 }
 
-// ① ButtonV2 (core/NIXCODE.js — نفس شكل أزرار القائمة): بيستخدم رابط الصورة
+// ① ButtonV2 (core/NIXCODE.js — نفس شكل أزرار القائمة): الصورة بتتبعت كـ thumbnail في الهيدر
 // ② lib/buttons.js (احتياطي): بيستخدم الصورة كـ Buffer
 // الرسالة كلها (صورة + نص + أزرار) رسالة واحدة
 async function sendCard(conn, m, { text, image, imageUrl, buttons, mentions = [] }) {
-  // ① الشكل الجديد (زي القائمة)
+  // ① الشكل الجديد (زي القائمة): ButtonV2 = أزرار تحت الرسالة + صورة في الهيدر + منشن حقيقي + رد على رسالة الأمر
   try {
     const { ButtonV2 } = await import('../core/NIXCODE.js')
-    const c = withMentions(conn, mentions)
-    const card = new ButtonV2(c).setBody(text).setFooter(FOOTER)
-    if (imageUrl) card.setThumbnail(imageUrl)
+    const card = new ButtonV2(conn).setBody(text).setFooter(FOOTER)
+    if (mentions.length) card.setContextInfo({ mentionedJid: mentions })
+    const thumb = image || imageUrl
+    if (thumb) card.setThumbnail(thumb)
     for (const b of buttons) card.addButton(b.text, b.id)
-    return await card.send(m.chat, m)
+    return await card.send(m.chat, { quoted: m })
   } catch (e) {
     console.error('[ألقاب] ButtonV2 فشل، هجرّب lib/buttons:', e?.message || e)
   }
