@@ -199,8 +199,21 @@ function withMentions(conn, jids) {
   })
 }
 
-// image = Buffer (أو null) ← الصورة بتتبعت كهيدر للأزرار، والرسالة كلها (صورة + نص + أزرار) رسالة واحدة
-async function sendCard(conn, m, { text, image, buttons, mentions = [] }) {
+// ① ButtonV2 (core/NIXCODE.js — نفس شكل أزرار القائمة): بيستخدم رابط الصورة
+// ② lib/buttons.js (احتياطي): بيستخدم الصورة كـ Buffer
+// الرسالة كلها (صورة + نص + أزرار) رسالة واحدة
+async function sendCard(conn, m, { text, image, imageUrl, buttons, mentions = [] }) {
+  // ① الشكل الجديد (زي القائمة)
+  try {
+    const { ButtonV2 } = await import('../core/NIXCODE.js')
+    const c = withMentions(conn, mentions)
+    const card = new ButtonV2(c).setBody(text).setFooter(FOOTER)
+    if (imageUrl) card.setThumbnail(imageUrl)
+    for (const b of buttons) card.addButton(b.text, b.id)
+    return await card.send(m.chat, m)
+  } catch (e) {
+    console.error('[ألقاب] ButtonV2 فشل، هجرّب lib/buttons:', e?.message || e)
+  }
   const send = BL.sendButtons || BL.default
   try {
     return await send(withMentions(conn, mentions), m.chat, {
@@ -244,6 +257,7 @@ async function applyNick(conn, m, info, targetJid, rawTitle, usedPrefix) {
     text: `*「 تسجيل لقب 」*\n\n👤 تم تسجيل لقب @${num}\n👑 اللقب: *${title}*\n${img ? '' : '\n⚠️ ملقتش صورة للقب ده.\n'}\nاضغط *تأكيد* لتثبيت اللقب، أو *حذف* لإلغائه.`,
     mentions: [who.jid],
     image: img?.buffer || null,
+    imageUrl: img?.url || null,
     buttons: [
       { id: `${usedPrefix}لقب_تاكيد ${who.key}`, text: 'تأكيد ✅' },
       { id: `${usedPrefix}لقب_حذف ${who.key}`, text: 'حذف 🗑️' },
@@ -294,6 +308,7 @@ const handler = async (m, extra = {}) => {
       text: `*「 اللقب 」*\n\n👤 @${num}\n👑 اللقب: *${rec.title}* ${rec.confirmed ? '✅' : '⏳'}`,
       mentions: [who.jid],
       image,
+      imageUrl: rec.imgUrl || null,
       buttons: [
         { id: `${usedPrefix}لقب_تغيير ${who.key}`, text: 'تغيير اللقب ✏️' },
         { id: `${usedPrefix}لقب_حذف ${who.key}`, text: 'حذف اللقب 🗑️' },
