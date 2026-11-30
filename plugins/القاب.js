@@ -174,19 +174,44 @@ function quick(text, id) {
   return { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: text, id: String(id) }) }
 }
 
-// image = Buffer (أو null) ← الصورة بتتبعت كهيدر للأزرار
-async function sendCard(conn, m, { text, image, buttons }) {
+// lib/buttons.js مبتدعمش المنشن، فبنلفّ الـ conn بحيث أي رسالة أزرار بتعدّي منه يتضاف لها mentionedJid قبل الإرسال
+// (الـ lib بيتستخدم زي ما هو من غير أي تعديل)
+function findInteractive(o, d = 0) {
+  if (!o || typeof o !== 'object' || d > 6) return null
+  if (o.interactiveMessage) return o.interactiveMessage
+  for (const k of Object.keys(o)) { const r = findInteractive(o[k], d + 1); if (r) return r }
+  return null
+}
+function withMentions(conn, jids) {
+  if (!jids?.length) return conn
+  return new Proxy(conn, {
+    get(t, prop) {
+      if (prop === 'relayMessage') return (jid, message, opts) => {
+        try {
+          const im = findInteractive(message)
+          if (im) im.contextInfo = { ...(im.contextInfo || {}), mentionedJid: jids }
+        } catch {}
+        return t.relayMessage(jid, message, opts)
+      }
+      const v = t[prop]
+      return typeof v === 'function' ? v.bind(t) : v
+    },
+  })
+}
+
+// image = Buffer (أو null) ← الصورة بتتبعت كهيدر للأزرار، والرسالة كلها (صورة + نص + أزرار) رسالة واحدة
+async function sendCard(conn, m, { text, image, buttons, mentions = [] }) {
   const send = BL.sendButtons || BL.default
   try {
-    return await send(conn, m.chat, {
+    return await send(withMentions(conn, mentions), m.chat, {
       title: '', subtitle: '', text, footer: FOOTER, image: image || undefined,
-      buttons: buttons.map(b => quick(b.text, b.id)), quoted: m,
+      buttons: buttons.map(b => quick(b.text, b.id)), quoted: m, mentions,
     }, m)
   } catch (e) {
     console.error('[ألقاب] الأزرار فشلت:', e?.message || e)
     const hint = '\n\n' + buttons.map(b => `• ${b.text}: ${b.id}`).join('\n')
-    if (image) { try { return await conn.sendMessage(m.chat, { image, caption: text + hint }, { quoted: m }) } catch {} }
-    return conn.sendMessage(m.chat, { text: text + hint }, { quoted: m })
+    if (image) { try { return await conn.sendMessage(m.chat, { image, caption: text + hint, mentions }, { quoted: m }) } catch {} }
+    return conn.sendMessage(m.chat, { text: text + hint, mentions }, { quoted: m })
   }
 }
 
@@ -215,12 +240,9 @@ async function applyNick(conn, m, info, targetJid, rawTitle, usedPrefix) {
   persist()
 
   const num = norm(who.jid)
-  await conn.sendMessage(m.chat, {
-    text: `*「 تسجيل لقب 」*\n\n👤 تم تسجيل لقب @${num}\n👑 اللقب: *${title}*${img ? '' : '\n\n⚠️ ملقتش صورة للقب ده.'}`,
-    mentions: [who.jid],
-  }, { quoted: m })
   await sendCard(conn, m, {
-    text: `👑 *${title}*\n\nاضغط *تأكيد* لتثبيت اللقب، أو *حذف* لإلغائه.`,
+    text: `*「 تسجيل لقب 」*\n\n👤 تم تسجيل لقب @${num}\n👑 اللقب: *${title}*\n${img ? '' : '\n⚠️ ملقتش صورة للقب ده.\n'}\nاضغط *تأكيد* لتثبيت اللقب، أو *حذف* لإلغائه.`,
+    mentions: [who.jid],
     image: img?.buffer || null,
     buttons: [
       { id: `${usedPrefix}لقب_تاكيد ${who.key}`, text: 'تأكيد ✅' },
@@ -268,9 +290,9 @@ const handler = async (m, extra = {}) => {
       const img = await findImage(conn, m, rec.title)
       if (img) { Object.assign(rec, stash(m.chat, who.key, img)); persist(); image = img.buffer }
     }
-    await say(`*「 اللقب 」*\n\n👤 @${num}\n👑 اللقب: *${rec.title}* ${rec.confirmed ? '✅' : '⏳'}`, [who.jid])
     return sendCard(conn, m, {
-      text: `👑 *${rec.title}*`,
+      text: `*「 اللقب 」*\n\n👤 @${num}\n👑 اللقب: *${rec.title}* ${rec.confirmed ? '✅' : '⏳'}`,
+      mentions: [who.jid],
       image,
       buttons: [
         { id: `${usedPrefix}لقب_تغيير ${who.key}`, text: 'تغيير اللقب ✏️' },
