@@ -249,8 +249,21 @@ async function tiktokAudio(query) {
   throw new Error('ملف تيك توك فارغ')
 }
 
-// يحوّل لـ OGG/Opus ويقص أول 10 ثواني
-function toOpusOggBuffer(inputBuffer, maxSeconds = 10) {
+// مدة ملف صوت بالثواني (ffprobe)
+const FFPROBE = fs.existsSync('/root/.nix-profile/bin/ffprobe') ? '/root/.nix-profile/bin/ffprobe' : 'ffprobe'
+function probeSeconds(file) {
+  return new Promise((resolve) => {
+    let out = ''
+    const p = spawn(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file])
+    p.stdout.on('data', (d) => { out += d })
+    p.on('error', () => resolve(0))
+    p.on('close', () => resolve(parseFloat(out) || 0))
+  })
+}
+
+// يحوّل لـ OGG/Opus — الصوت كامل من غير قص (maxSeconds اختياري لو عايز حد)
+// بيرجّع { buf, seconds } والمدة الفعلية مهمة عشان الستيكر يتشغّل صح
+function toOpusOggBuffer(inputBuffer, maxSeconds = 0) {
   return new Promise((resolve, reject) => {
     const tmpDir = os.tmpdir()
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
@@ -258,27 +271,32 @@ function toOpusOggBuffer(inputBuffer, maxSeconds = 10) {
     const outPath = path.join(tmpDir, `${id}_out.ogg`)
     fs.writeFileSync(inPath, inputBuffer)
 
-    const ff = spawn(FFMPEG, [
-      '-y', '-i', inPath, '-vn', '-t', String(maxSeconds),
-      '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
-      outPath
-    ])
+    // الأغاني الطويلة (أكتر من 10 دقايق) بنقلل البت ريت عشان الحجم
+    probeSeconds(inPath).then((dur) => {
+      const bitrate = dur > 600 ? '32k' : '64k'
+      const args = ['-y', '-i', inPath, '-vn']
+      if (maxSeconds > 0) args.push('-t', String(maxSeconds))
+      args.push('-c:a', 'libopus', '-b:a', bitrate, '-ar', '48000', '-ac', '1', outPath)
+      const ff = spawn(FFMPEG, args)
 
-    ff.on('error', (err) => {
-      try { fs.unlinkSync(inPath) } catch {}
-      try { fs.unlinkSync(outPath) } catch {}
-      reject(err)
-    })
-
-    ff.on('close', (code) => {
-      try { fs.unlinkSync(inPath) } catch {}
-      if (code !== 0 || !fs.existsSync(outPath)) {
+      ff.on('error', (err) => {
+        try { fs.unlinkSync(inPath) } catch {}
         try { fs.unlinkSync(outPath) } catch {}
-        return reject(new Error('فشل تحويل الصوت إلى OGG/Opus'))
-      }
-      const outBuf = fs.readFileSync(outPath)
-      try { fs.unlinkSync(outPath) } catch {}
-      resolve(outBuf)
+        reject(err)
+      })
+
+      ff.on('close', async (code) => {
+        try { fs.unlinkSync(inPath) } catch {}
+        if (code !== 0 || !fs.existsSync(outPath)) {
+          try { fs.unlinkSync(outPath) } catch {}
+          return reject(new Error('فشل تحويل الصوت إلى OGG/Opus'))
+        }
+        const outBuf = fs.readFileSync(outPath)
+        const seconds = (await probeSeconds(outPath)) || dur
+        try { fs.unlinkSync(outPath) } catch {}
+        log(`صوت كامل: ${seconds.toFixed(1)}ث | ${(outBuf.length / 1024).toFixed(0)}KB | ${bitrate}`)
+        resolve({ buf: outBuf, seconds })
+      })
     })
   })
 }
@@ -319,7 +337,7 @@ const pending = new Map() // key: chat:sender → { stickerBuf, expires, timer }
 const keyOf = (m) => `${m.chat}:${m.sender}`
 
 async function buildAndSend(conn, m, stickerBuf, rawAudio) {
-  const opusBuf = await toOpusOggBuffer(rawAudio, 10)
+  const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio)
 
   const stickerMedia = await runWithSocket(conn, () =>
     prepareWAMessageMedia({ sticker: stickerBuf }, { upload: conn.waUploadToServer })
@@ -333,7 +351,8 @@ async function buildAndSend(conn, m, stickerBuf, rawAudio) {
   )
 
   const sm = { ...stickerMedia.stickerMessage }
-  const am = { ...audioMedia.audioMessage, seconds: audioMedia.audioMessage.seconds || 10 }
+  // المدة الفعلية للصوت (مش 10 ثابتة) عشان الستيكر يتشغّل كامل
+  const am = { ...audioMedia.audioMessage, seconds: Math.max(1, Math.ceil(realSecs || audioMedia.audioMessage.seconds || 10)) }
   const payload = buildAudioStickerPayload(sm, am)
 
   await runWithSocket(conn, () => conn.relayMessage(m.chat, payload, { quoted: m }))
