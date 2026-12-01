@@ -1,7 +1,7 @@
 // plugins/ملصق.js
 // 🖼️ تحويل صورة/فيديو لستيكر.
 //   - صورة          → ستيكر مباشرة
-//   - فيديو (≤10ث) → البوت يسألك: بدون صوت ولا بصوت (صوت الفيديو نفسه بيتحط جوه الستيكر)
+//   - فيديو (أي مدة) → البوت يسألك: بدون صوت ولا بصوت (صوت الفيديو نفسه بيتحط جوه الستيكر)
 //   اختصار من غير سؤال:  .لملصق بصوت   /   .لملصق بدون
 import { Sticker, StickerTypes } from 'wa-sticker-formatter'
 import ffmpeg from 'fluent-ffmpeg'
@@ -23,6 +23,8 @@ const FFMPEG = fs.existsSync('/root/.nix-profile/bin/ffmpeg') ? '/root/.nix-prof
 const FFPROBE = fs.existsSync('/root/.nix-profile/bin/ffprobe') ? '/root/.nix-profile/bin/ffprobe' : 'ffprobe'
 const PENDING_MS = 5 * 60_000
 const SOUND_MAX = 480 * 1024   // ستيكر الصوت المتحرك: نحاول نخليه تحت 500KB (حد واتساب للستيكر المتحرك)
+const PLAIN_MAX = 900 * 1024   // الستيكر العادي: أقصى حجم نحاول ننزل تحته
+const FINAL_MAX = 1024 * 1024  // لو الفيديو الطويل فضل أكبر من ده بعد كل الضغط → نبلّغ بدل ما نبعت ستيكر مش هيشتغل
 const CHOICE_CMD = 'ملصق_خيار'
 if (!global.stkPending) global.stkPending = new Map()   // chat:sender → { media, seconds, m, expires }
 
@@ -110,6 +112,42 @@ async function videoToWebpTuned(media, { q, fps }) {
     ]), 25000, outputPath)
     return fs.readFileSync(outputPath)
   } finally { rm(inputPath, outputPath) }
+}
+
+// مدة فيديو بالثواني (من ملف مؤقت)
+async function mediaSeconds(media) {
+  const f = path.join(tmpDir, `dur_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`)
+  fs.writeFileSync(f, media)
+  try { return await probeSeconds(f) } finally { rm(f) }
+}
+
+// فيديو طويل → ستيكر متحرك: بنضغط تدريجياً (جودة ← FPS ← حجم الصورة) لحد ما الحجم يدخل تحت الحد
+// (من غير -fs لأنه بيقص الملف ويبوّظ الأنيميشن). بيرجّع أصغر نتيجة وصل لها.
+async function videoToWebpFit(media, maxBytes, seconds = 10, id = '-') {
+  const key = Date.now() + '_' + Math.random().toString(36).slice(2, 6)
+  const inputPath = path.join(tmpDir, `fit_in_${key}.mp4`)
+  const outputPath = path.join(tmpDir, `fit_out_${key}.webp`)
+  fs.writeFileSync(inputPath, media)
+  const ladder = [
+    { q: 30, fps: 15, s: 256 }, { q: 22, fps: 12, s: 256 }, { q: 15, fps: 10, s: 256 },
+    { q: 10, fps: 8, s: 256 }, { q: 7, fps: 6, s: 224 }, { q: 5, fps: 5, s: 192 }, { q: 3, fps: 4, s: 160 },
+  ]
+  const timeout = Math.max(30000, Math.ceil(seconds) * 3000)
+  let best = null
+  try {
+    for (const c of ladder) {
+      try {
+        const vf = `fps=${c.fps},scale=${c.s}:${c.s}:force_original_aspect_ratio=decrease,format=rgba,pad=256:256:(ow-iw)/2:(oh-ih)/2:color=0x00000000`
+        await runFf(ffmpeg(inputPath).outputOptions(['-vf', vf, '-c:v', 'libwebp', '-q:v', String(c.q), '-loop', '0', '-an', '-vsync', '0']), timeout, outputPath)
+        const b = fs.readFileSync(outputPath)
+        L(id, `ضغط طويل q=${c.q} fps=${c.fps} ${c.s}px → ${(b.length / 1024).toFixed(0)}KB`)
+        if (!best || b.length < best.length) best = b
+        if (b.length <= maxBytes) break
+      } catch (e) { E(id, `فشل الضغط q=${c.q}:`, e?.message || e) }
+    }
+  } finally { rm(inputPath, outputPath) }
+  if (!best) throw new Error('فشل تحويل الفيديو الطويل')
+  return best
 }
 
 async function imageToWebp(media) {
@@ -256,9 +294,9 @@ function toOpusOggBuffer(inputBuffer, maxSeconds = 10, id = '-') {
 }
 
 /* ───────── الدمج والإرسال ───────── */
-async function buildAndSend(conn, m, stickerBuf, rawAudio, id) {
+async function buildAndSend(conn, m, stickerBuf, rawAudio, id, maxAudioSecs = 10) {
   const t0 = Date.now()
-  const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio, 10, id)
+  const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio, maxAudioSecs, id)
 
   const stickerMedia = await runWithSocket(conn, () =>
     prepareWAMessageMedia({ sticker: stickerBuf }, { upload: conn.waUploadToServer })
@@ -297,12 +335,27 @@ async function finishVideo(conn, m, media, withSound) {
   L(id, `بدء | بصوت=${withSound} | الفيديو ${media.length} بايت | chat=${m.chat}`)
 
 
-  // نفس الستيكر العادي بتاع "بدون صوت" (اللي اشتغل معاك يدوي)
-  let sticker = await shrinkIfBig(await videoToWebp(media), true)
-  L(id, `الستيكر جاهز: ${sticker.length} بايت (${(sticker.length / 1024).toFixed(0)}KB)`)
+  const dur = await mediaSeconds(media)
+  const isLong = dur > 10.5
+  L(id, `مدة الفيديو: ${dur.toFixed(1)}ث ${isLong ? '(طويل ← ضغط تدريجي)' : ''}`)
 
-  // ستيكر الصوت: لو أكبر من ~500KB نضغطه (جودة + FPS أقل) لحد ما ينزل تحت الحد
-  if (withSound && sticker.length > SOUND_MAX) {
+  let sticker
+  if (isLong) {
+    // فيديو أطول من 10 ثواني: مفيش قص — بنضغط لحد ما الحجم يناسب
+    sticker = await videoToWebpFit(media, withSound ? SOUND_MAX : PLAIN_MAX, dur, id)
+    L(id, `الستيكر الطويل جاهز: ${(sticker.length / 1024).toFixed(0)}KB`)
+    if (sticker.length > FINAL_MAX) {
+      return m.reply(box('تنبيه', `الفيديو طويل (${Math.round(dur)}ث) ومقدرتش أضغطه لحجم مناسب (${(sticker.length / 1024).toFixed(0)}KB). جرّب فيديو أقصر`))
+    }
+    await m.reply(box('تنبيه', `الفيديو ${Math.round(dur)}ث — الستيكر الأطول من 10 ثواني ممكن مايشتغلش عند بعض الأجهزة`))
+  } else {
+    // نفس الستيكر العادي بتاع "بدون صوت" (اللي اشتغل معاك يدوي)
+    sticker = await shrinkIfBig(await videoToWebp(media), true)
+    L(id, `الستيكر جاهز: ${sticker.length} بايت (${(sticker.length / 1024).toFixed(0)}KB)`)
+  }
+
+  // ستيكر الصوت: لو أكبر من ~500KB نضغطه (جودة + FPS أقل) لحد ما ينزل تحت الحد (للفيديو القصير)
+  if (withSound && !isLong && sticker.length > SOUND_MAX) {
     L(id, `⚠️ الستيكر أكبر من ${(SOUND_MAX / 1024).toFixed(0)}KB، هضغطه`)
     let best = sticker
     for (const cfg of [{ q: 22, fps: 15 }, { q: 15, fps: 12 }, { q: 10, fps: 10 }, { q: 6, fps: 8 }]) {
@@ -332,7 +385,7 @@ async function finishVideo(conn, m, media, withSound) {
 
   try {
     const mp3 = await videoToMp3(media, id)   // الصوت يعدّي على mp3 زي أمر لصوت
-    await buildAndSend(conn, m, sticker, mp3, id)
+    await buildAndSend(conn, m, sticker, mp3, id, Math.ceil(dur) + 1)
     L(id, `✅ خلص بنجاح | ${Date.now() - t0}ms`)
   } catch (e) {
     E(id, 'فشل دمج الصوت:', e?.stack || e?.message || e)
@@ -392,11 +445,6 @@ export default {
 
     if (!isImage && !isVideo) return m.reply(box('تنبيه', 'ꕥ رد على صورة أو فيديو'))
 
-    if (isVideo) {
-      const seconds = q.msg?.seconds || q.seconds || 0
-      if (seconds > 10) return m.reply(box('تنبيه', 'ꕥ الفيديو أطول من 10 ثواني'))
-    }
-
     await m.react('⏳')
     try {
       const media = await q.download()
@@ -428,7 +476,7 @@ export default {
             highlight_label: 'SUKUNA BOT',
             rows: [
               { header: '🔇', title: 'بدون صوت', description: 'ستيكر متحرك عادي', id: `${usedPrefix}${CHOICE_CMD} nosound` },
-              { header: '🔊', title: 'بصوت', description: 'بصوت الفيديو نفسه (أول 10 ثواني)', id: `${usedPrefix}${CHOICE_CMD} sound` }
+              { header: '🔊', title: 'بصوت', description: 'بصوت الفيديو نفسه', id: `${usedPrefix}${CHOICE_CMD} sound` }
             ]
           }],
           quoted: m
