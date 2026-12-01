@@ -7,16 +7,19 @@
 //  .مسح_لقب         (بمنشن أو رد) ← حذف لقب بالأمر (للأدمن)
 //
 //  • اللقب خاص بالجروب ده بس (متخزّن في بيانات الجروب).
+//  • الأزرار: نفس شكل أزرار القائمة (buttonsMessage) مبنية جوه الملف، مفيش حاجة تانية مطلوبة.
 //  • الصورة: نفس مصادر أمر بينتر (بينترست مباشرة + scraper + APIs) وبيترجم اللقب العربي للإنجليزي.
 //  • الأزرار بتشتغل للأدمن بس.
 
 import fs from 'fs'
 import path from 'path'
 import axios from 'axios'
+import * as baileys from '@whiskeysockets/baileys'
 import * as BL from '../lib/buttons.js'   // lib/buttons.js بتاعك (sendButtons + btn لو موجود)
 
 const FOOTER = '⛩️ SUKUNA BOT ⛩️'
 const MAX_TITLE = 30
+const NICK_DEBUG = true   // يبعت سبب فشل ButtonV2 في الشات (خليه false بعد ما تتأكد إن الأزرار اشتغلت)
 const AWAIT_MS = 2 * 60_000
 const IMG_DIR = path.join(process.cwd(), 'nick_images')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
@@ -199,21 +202,49 @@ function withMentions(conn, jids) {
   })
 }
 
-// ① ButtonV2 (core/NIXCODE.js — نفس شكل أزرار القائمة): الصورة بتتبعت كـ thumbnail في الهيدر
-// ② lib/buttons.js (احتياطي): بيستخدم الصورة كـ Buffer
+// ① الشكل الجديد (زي أزرار القائمة): رسالة buttonsMessage — الأزرار تحت الرسالة + الصورة thumbnail في الهيدر + منشن حقيقي
+//    (مبنية هنا جوه الملف نفسه، من غير NIXCODE ومن غير أي تعديل في lib/buttons.js)
+// ② lib/buttons.js (احتياطي لو الأولى فشلت)
 // الرسالة كلها (صورة + نص + أزرار) رسالة واحدة
+const bk = k => baileys[k] ?? baileys.default?.[k]
+
+async function sendButtonsCard(conn, jid, { text, footer, thumb, buttons, mentions = [], quoted }) {
+  const generateWAMessageFromContent = bk('generateWAMessageFromContent')
+  let jpegThumbnail = null
+  if (thumb) {
+    let buf = Buffer.isBuffer(thumb) ? thumb : await downloadImage(thumb)
+    try { const sharp = (await import('sharp')).default; buf = await sharp(buf).resize(300, 300, { fit: 'cover', position: 'center' }).jpeg({ quality: 80 }).toBuffer() } catch (e) { console.log('[ألقاب] sharp:', e?.message) }
+    jpegThumbnail = buf
+  }
+  const build = opts => generateWAMessageFromContent(jid, {
+    buttonsMessage: {
+      contentText: text,
+      footerText: footer,
+      headerType: 6,
+      locationMessage: { degreesLatitude: 0, degreesLongitude: 0, name: '', address: '', jpegThumbnail },
+      viewOnce: true,
+      contextInfo: mentions.length ? { mentionedJid: mentions } : {},
+      buttons: buttons.map(b => ({ buttonId: String(b.id), buttonText: { displayText: b.text }, type: 1 })),
+    },
+  }, { userJid: conn.user?.id || conn.user?.jid, ...opts })
+  const biz = { tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }
+  const relay = async msg => {
+    await conn.relayMessage(msg.key.remoteJid || jid, msg.message, { messageId: msg.key.id, additionalNodes: [biz] })
+    return msg
+  }
+  try { return await relay(build({ quoted })) }                       // برد على رسالة الأمر
+  catch (e1) {
+    console.error('[ألقاب] إرسال مع quoted فشل:', e1?.message || e1)
+    return await relay(build({}))                                      // من غير رد
+  }
+}
+
 async function sendCard(conn, m, { text, image, imageUrl, buttons, mentions = [] }) {
-  // ① الشكل الجديد (زي القائمة): ButtonV2 = أزرار تحت الرسالة + صورة في الهيدر + منشن حقيقي + رد على رسالة الأمر
   try {
-    const { ButtonV2 } = await import('../core/NIXCODE.js')
-    const card = new ButtonV2(conn).setBody(text).setFooter(FOOTER)
-    if (mentions.length) card.setContextInfo({ mentionedJid: mentions })
-    const thumb = image || imageUrl
-    if (thumb) card.setThumbnail(thumb)
-    for (const b of buttons) card.addButton(b.text, b.id)
-    return await card.send(m.chat, { quoted: m })
+    return await sendButtonsCard(conn, m.chat, { text, footer: FOOTER, thumb: image || imageUrl || null, buttons, mentions, quoted: m })
   } catch (e) {
-    console.error('[ألقاب] ButtonV2 فشل، هجرّب lib/buttons:', e?.message || e)
+    console.error('[ألقاب] الشكل الجديد فشل، هجرّب lib/buttons:', e?.stack || e)
+    if (NICK_DEBUG) await conn.sendMessage(m.chat, { text: `⚠️ [ألقاب-debug] الأزرار الجديدة فشلت:\n${String(e?.stack || e?.message || e).slice(0, 600)}` }).catch(() => {})
   }
   const send = BL.sendButtons || BL.default
   try {
