@@ -337,7 +337,9 @@ const pending = new Map() // key: chat:sender → { stickerBuf, expires, timer }
 const keyOf = (m) => `${m.chat}:${m.sender}`
 
 async function buildAndSend(conn, m, stickerBuf, rawAudio) {
-  const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio)
+  // واتساب بيرفض يشغّل صوت الملصق لو طويل — الحد ده بالثواني (غيّره من هنا أو من STICKER_AUDIO_MAX)
+  const MAX_SECS = Number(process.env.STICKER_AUDIO_MAX) || 30
+  const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio, MAX_SECS)
 
   const stickerMedia = await runWithSocket(conn, () =>
     prepareWAMessageMedia({ sticker: stickerBuf }, { upload: conn.waUploadToServer })
@@ -351,8 +353,8 @@ async function buildAndSend(conn, m, stickerBuf, rawAudio) {
   )
 
   const sm = { ...stickerMedia.stickerMessage }
-  // المدة الفعلية للصوت (مش 10 ثابتة) عشان الستيكر يتشغّل كامل
-  const am = { ...audioMedia.audioMessage, seconds: Math.max(1, Math.ceil(realSecs || audioMedia.audioMessage.seconds || 10)) }
+  // نفس السلوك اللي شغّال في أمر .لملصق: seconds زي ما بيرجعها Baileys (أو 10) — القيمة الحقيقية خلّت واتساب يرفض التشغيل
+  const am = { ...audioMedia.audioMessage, seconds: audioMedia.audioMessage.seconds || 10 }
   const payload = buildAudioStickerPayload(sm, am)
 
   await runWithSocket(conn, () => conn.relayMessage(m.chat, payload, { quoted: m }))
