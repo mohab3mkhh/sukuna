@@ -1,6 +1,9 @@
 /**
  * plugins/اكشف.js
  * يحفظ الرسايل اللي اتمسحت ويعرضها بالأمر .اكشف
+ * .اكشف                 → آخر الرسايل المحذوفة في الشات
+ * .اكشف @شخص            → المحذوف بتاع الشخص المنشن بس
+ * .اكشف (رد على رسالته)  → المحذوف بتاع اللي رديت عليه بس
  */
 
 if (!global._deletedMsgs) global._deletedMsgs = {}
@@ -8,34 +11,57 @@ if (!global._msgCache)    global._msgCache    = {}
 
 const MAX = 50 // خلي الكاش أكبر عشان نقدر نفلتر
 
-const handler = async (m, { conn, usedPrefix, command, isROwner }) => {
+// رقم بدون @ ولا :device ولا فرق بين s.whatsapp.net و lid، عشان المقارنة تثبت
+// (واتساب بقى بيدّي نفس الشخص رقمين مختلفين: رقم الهاتف ورقم الخصوصية @lid)
+function num(jid) {
+  if (!jid) return ''
+  return String(jid).replace(/^.*?(\d+)(?::\d+)?@.*$/, '$1')
+}
+
+function sameSender(a, b) {
+  const na = num(a), nb = num(b)
+  return !!na && !!nb && na === nb
+}
+
+// بيحاول يلاقي رقم الشخص اللي اتعمله منشن أو اللي اتردّ على رسالته، من أي حقل متاح
+function getTargetJid(m) {
+  if (Array.isArray(m.mentionedJid) && m.mentionedJid[0]) return m.mentionedJid[0]
+  const q = m.quoted
+  if (q) {
+    const candidate =
+      q.sender ||
+      q.participant ||
+      q.key?.participant ||
+      (q.key?.fromMe === false ? q.key?.remoteJid : null)
+    if (candidate) return candidate
+  }
+  return null
+}
+
+const handler = async (m, { conn, isROwner }) => {
   if (!isROwner) return m.reply('❌ هذا الأمر للمالك فقط')
 
   const chatId = m.chat
-
-  // جيب المنشن لو موجود
-  const mentioned = m.mentionedJid?.[0] || 
-                    (m.quoted?.sender) ||
-                    null
+  const targetJid = getTargetJid(m)
 
   const allMsgs = global._deletedMsgs[chatId] || []
 
-  // فلتر بالمنشن لو موجود
-  const msgs = mentioned
-    ? allMsgs.filter(msg => msg.sender === mentioned)
+  // فلتر بالشخص المطلوب (منشن أو رد)، بمقارنة الرقم مش الـ JID الكامل
+  const msgs = targetJid
+    ? allMsgs.filter(msg => sameSender(msg.sender, targetJid))
     : allMsgs
 
   if (!msgs.length) {
-    const who = mentioned ? `@${mentioned.split('@')[0]}` : 'أي حد'
+    const who = targetJid ? `@${num(targetJid)}` : 'أي حد'
     return conn.sendMessage(chatId, {
       text: `📭 مفيش رسايل محذوفة لـ ${who} دلوقتي.`,
-      mentions: mentioned ? [mentioned] : []
+      mentions: targetJid ? [targetJid] : []
     }, { quoted: m })
   }
 
   const recent = msgs.slice(0, 10).reverse()
   const senderJid = recent[0]?.sender
-  const senderTag = senderJid ? `@${senderJid.split('@')[0]}` : 'غير معروف'
+  const senderTag = senderJid ? `@${num(senderJid)}` : 'غير معروف'
 
   // اجمع الرسايل النصية في رسالة واحدة
   const textMsgs  = recent.filter(msg => msg.type === 'text' && (msg.text || msg.caption))
@@ -128,7 +154,7 @@ handler.before = async function (m) {
     let media   = null
 
     // كشف view once
-    const isViewOnce = mtype === 'viewOnceMessageV2' || 
+    const isViewOnce = mtype === 'viewOnceMessageV2' ||
                        mtype === 'viewOnceMessage' ||
                        mtype === 'viewOnceMessageV2Extension' ||
                        !!m.message?.viewOnceMessageV2 ||
