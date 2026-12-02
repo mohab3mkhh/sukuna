@@ -39,11 +39,20 @@ async function probeDuration(file) {
   }
 }
 
-// بيتأكد من نوع الملف الحقيقي بعد التحميل (عنده سترِيم فيديو ولا لأ)، بدل ما يعتمد بس على نوع الرسالة
+// بيتأكد من نوع الملف الحقيقي بعد التحميل (عنده سترِيم فيديو حقيقي ولا لأ)
+// بنستبعد "attached_pic" لأنها صورة غلاف الأغنية (cover art) مش فيديو فعلي
 async function probeHasVideo(file) {
   try {
-    const { stdout } = await run(FFPROBE, ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', file])
-    return stdout.trim().length > 0
+    const { stdout } = await run(FFPROBE, [
+      '-v', 'error', '-select_streams', 'v',
+      '-show_entries', 'stream=codec_type:stream_disposition=attached_pic',
+      '-of', 'csv=p=0', file
+    ])
+    return stdout
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean)
+      .some(line => !line.endsWith(',1') && !line.endsWith(',1\r'))
   } catch {
     return false
   }
@@ -128,9 +137,10 @@ const handler = async (m, { conn, text, usedPrefix = '.', command = 'قص' }) =>
     const outFile = path.join(tmp, isVideo ? 'out.mp4' : 'out.m4a')
     const args = isVideo
       ? ['-y', '-v', 'error', '-ss', String(realStart), '-to', String(realEnd), '-i', inFile,
+         '-map', '0:v:0', '-map', '0:a:0?',
          '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', outFile]
       : ['-y', '-v', 'error', '-ss', String(realStart), '-to', String(realEnd), '-i', inFile,
-         '-c:a', 'aac', '-b:a', '128k', outFile]
+         '-vn', '-c:a', 'aac', '-b:a', '128k', outFile]
 
     await run(FFMPEG, args, { timeout: 120000 })
 
