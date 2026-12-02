@@ -3,7 +3,7 @@
 // .مضاد_تبنيد اوف  → يوقف
 //
 // بيتطرد لو الرسالة كلها واحد من الأوامر دي (ببادئة . ! # /):
-//   بند، باند، band، طير، زود، نيكو، b، m، فنش، زرف، ازرف، نيك
+//   بند، باند، band، طير، زود، نيكو، b، m، فنش، زرف، ازرف، نيك، تبنيد
 // ".فنش" ← يتطرد   |   ".فنش يعم عامل ايه" أو "اي يعم فنش الجروب دة" ← مايتطردش (هزار)
 
 import fs from 'fs'
@@ -17,7 +17,7 @@ function save(d) { try { fs.writeFileSync(FILE, JSON.stringify(d)) } catch (e) {
 if (!global._antiban) global._antiban = load()
 const store = () => global._antiban
 
-const BAN_CMDS = ['بند', 'باند', 'band', 'طير', 'زود', 'نيكو', 'b', 'm', 'فنش', 'زرف', 'ازرف', 'نيك']
+const BAN_CMDS = ['بند', 'باند', 'band', 'طير', 'زود', 'نيكو', 'b', 'm', 'فنش', 'زرف', 'ازرف', 'نيك', 'تبنيد']
 const BAN_RE = new RegExp('^[.!#/]\\s*(' + BAN_CMDS.join('|') + ')$', 'i')
 
 function textOf(message) {
