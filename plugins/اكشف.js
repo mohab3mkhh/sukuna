@@ -101,7 +101,7 @@ const handler = async (m, { conn, isROwner }) => {
 
   if (textMsgs.length) {
     const lines = textMsgs.map((msg, i) => {
-      const time    = new Date(msg.time).toLocaleString('ar-EG', { timeStyle: 'short', dateStyle: 'short' })
+      const time    = new Date(msg.time).toLocaleString('ar-EG', { timeStyle: 'short', dateStyle: 'short', timeZone: 'Africa/Cairo' })
       const content = msg.text || msg.caption || ''
       return `*${i + 1}.* 🕐 ${time}\n📝 ${content}`
     })
@@ -112,7 +112,7 @@ const handler = async (m, { conn, isROwner }) => {
   }
 
   for (const msg of mediaMsgs) {
-    const time   = new Date(msg.time).toLocaleString('ar-EG', { timeStyle: 'short', dateStyle: 'short' })
+    const time   = new Date(msg.time).toLocaleString('ar-EG', { timeStyle: 'short', dateStyle: 'short', timeZone: 'Africa/Cairo' })
     const header = `🔍 *ميديا محذوفة*\n👤 ${senderTag}\n🕐 ${time}`
     try {
       if (msg.type === 'image') {
