@@ -39,6 +39,16 @@ async function probeDuration(file) {
   }
 }
 
+// بيتأكد من نوع الملف الحقيقي بعد التحميل (عنده سترِيم فيديو ولا لأ)، بدل ما يعتمد بس على نوع الرسالة
+async function probeHasVideo(file) {
+  try {
+    const { stdout } = await run(FFPROBE, ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', file])
+    return stdout.trim().length > 0
+  } catch {
+    return false
+  }
+}
+
 const handler = async (m, { conn, text, usedPrefix = '.', command = 'قص' }) => {
   const react = (e) => conn.sendMessage(m.chat, { react: { text: e, key: m.key } }).catch(() => {})
   const q = m.quoted
@@ -63,8 +73,8 @@ const handler = async (m, { conn, text, usedPrefix = '.', command = 'قص' }) =>
   }
 
   const qmsg = q.msg || q.message?.audioMessage || q.message?.videoMessage || q.fakeObj?.message?.audioMessage || q.fakeObj?.message?.videoMessage
-  const isAudio = /audio/i.test(q.mtype || q.type || '') || !!(q.message?.audioMessage)
-  const isVideo = /video/i.test(q.mtype || q.type || '') || !!(q.message?.videoMessage)
+  let isAudio = /audio/i.test(q.mtype || q.type || '') || !!(q.message?.audioMessage)
+  let isVideo = /video/i.test(q.mtype || q.type || '') || !!(q.message?.videoMessage)
 
   if (!isAudio && !isVideo) {
     await react('❌')
@@ -86,9 +96,26 @@ const handler = async (m, { conn, text, usedPrefix = '.', command = 'قص' }) =>
       inputBuf = Buffer.concat(chunks)
     }
 
-    const ext = isVideo ? 'mp4' : (q.message?.audioMessage?.mimetype?.includes('ogg') ? 'ogg' : 'm4a')
-    const inFile = path.join(tmp, 'in.' + ext)
+    // بناخد الامتداد بحرص: أي حاجة غير mp4/mkv/webm بنحطها .bin الأول لحد ما نتأكد من محتواها فعلاً
+    const probeExt = isVideo ? 'mp4' : 'bin'
+    let inFile = path.join(tmp, 'in.' + probeExt)
     await fs.writeFile(inFile, inputBuf)
+
+    // تأكيد نهائي: لو الملف فيه سترِيم فيديو فعلياً، نعامله كفيديو حتى لو الرسالة كانت متصنفة صوت (والعكس)
+    const hasVideo = await probeHasVideo(inFile)
+    if (hasVideo && !isVideo) {
+      isVideo = true; isAudio = false
+      const newFile = path.join(tmp, 'in.mp4')
+      await fs.rename(inFile, newFile)
+      inFile = newFile
+    } else if (!hasVideo && isVideo) {
+      isVideo = false; isAudio = true
+    }
+    if (!isVideo && probeExt === 'bin') {
+      const newFile = path.join(tmp, 'in.m4a')
+      await fs.rename(inFile, newFile)
+      inFile = newFile
+    }
 
     const duration = await probeDuration(inFile)
     const realEnd = duration ? Math.min(end, duration) : end
