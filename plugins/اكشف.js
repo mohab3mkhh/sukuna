@@ -11,51 +11,83 @@ if (!global._msgCache)    global._msgCache    = {}
 
 const MAX = 50 // خلي الكاش أكبر عشان نقدر نفلتر
 
-// رقم بدون @ ولا :device ولا فرق بين s.whatsapp.net و lid، عشان المقارنة تثبت
-// (واتساب بقى بيدّي نفس الشخص رقمين مختلفين: رقم الهاتف ورقم الخصوصية @lid)
+// رقم بدون @ ولا :device، عشان نقارن بثبات
 function num(jid) {
   if (!jid) return ''
   return String(jid).replace(/^.*?(\d+)(?::\d+)?@.*$/, '$1')
 }
 
-function sameSender(a, b) {
-  const na = num(a), nb = num(b)
-  return !!na && !!nb && na === nb
+// واتساب بقى بيدّي نفس الشخص رقمين مختلفين: رقم الهاتف العادي ورقم الخصوصية @lid،
+// ودول مش نفس الأرقام (مش مجرد فرق صياغة) فمينفعش نستنتج واحد من التاني رياضيًا.
+// فبنبني خريطة ربط بين الاتنين من أي رسالة بتوصلنا وفيها الشكلين مع بعض (participant + participantAlt)،
+// وكل ما نشوف زوج جديد بنسجله، وبعدين أي مقارنة بتوسّع كل رقم لكل مرادفاته المعروفة.
+if (!global._lidMap) global._lidMap = new Map() // num -> Set(نفس الشخص)
+
+function linkIdentities(jids) {
+  const nums = [...new Set(jids.filter(Boolean).map(num).filter(Boolean))]
+  if (nums.length < 2) return
+  // اجمع كل المجموعات المعروفة لأي رقم من دول، وخليهم كلهم مجموعة واحدة
+  const group = new Set(nums)
+  for (const n of nums) {
+    const known = global._lidMap.get(n)
+    if (known) for (const k of known) group.add(k)
+  }
+  for (const n of group) global._lidMap.set(n, group)
 }
 
-// بيحاول يلاقي رقم الشخص اللي اتعمله منشن أو اللي اتردّ على رسالته، من أي حقل متاح
-function getTargetJid(m) {
-  if (Array.isArray(m.mentionedJid) && m.mentionedJid[0]) return m.mentionedJid[0]
+// كل الأرقام المعروفة لنفس الشخص (المسجّل نفسه + أي رقم اترِبط بيه قبل كده)
+function allNums(...jids) {
+  const direct = [...new Set(jids.filter(Boolean).map(num).filter(Boolean))]
+  const out = new Set(direct)
+  for (const n of direct) {
+    const known = global._lidMap.get(n)
+    if (known) for (const k of known) out.add(k)
+  }
+  return out
+}
+
+function sameSender(storedNums, targetJids) {
+  const target = allNums(...targetJids)
+  for (const n of storedNums) if (target.has(n)) return true
+  return false
+}
+
+// بيحاول يلاقي كل الصيغ المعروفة لرقم الشخص اللي اتعمله منشن أو اللي اتردّ على رسالته
+function getTargetJids(m) {
+  if (Array.isArray(m.mentionedJid) && m.mentionedJid[0]) {
+    return [m.mentionedJid[0]]
+  }
   const q = m.quoted
   if (q) {
-    const candidate =
-      q.sender ||
-      q.participant ||
-      q.key?.participant ||
-      (q.key?.fromMe === false ? q.key?.remoteJid : null)
-    if (candidate) return candidate
+    const jids = [
+      q.sender, q.participant,
+      q.key?.participant, q.key?.participantAlt, q.key?.participantPn,
+      q.participantAlt
+    ].filter(Boolean)
+    if (jids.length) return jids
   }
-  return null
+  return []
 }
 
 const handler = async (m, { conn, isROwner }) => {
   if (!isROwner) return m.reply('❌ هذا الأمر للمالك فقط')
 
   const chatId = m.chat
-  const targetJid = getTargetJid(m)
+  const targetJids = getTargetJids(m)
 
   const allMsgs = global._deletedMsgs[chatId] || []
 
-  // فلتر بالشخص المطلوب (منشن أو رد)، بمقارنة الرقم مش الـ JID الكامل
-  const msgs = targetJid
-    ? allMsgs.filter(msg => sameSender(msg.sender, targetJid))
+  // فلتر بالشخص المطلوب (منشن أو رد)، بمقارنة كل الأرقام المعروفة له مش الـ JID الكامل
+  const msgs = targetJids.length
+    ? allMsgs.filter(msg => sameSender(msg.senderNums?.length ? msg.senderNums : allNums(msg.sender), targetJids))
     : allMsgs
 
+  const mentionJid = targetJids[0] || null
   if (!msgs.length) {
-    const who = targetJid ? `@${num(targetJid)}` : 'أي حد'
+    const who = mentionJid ? `@${num(mentionJid)}` : 'أي حد'
     return conn.sendMessage(chatId, {
       text: `📭 مفيش رسايل محذوفة لـ ${who} دلوقتي.`,
-      mentions: targetJid ? [targetJid] : []
+      mentions: mentionJid ? [mentionJid] : []
     }, { quoted: m })
   }
 
@@ -189,9 +221,15 @@ handler.before = async function (m) {
       caption = (actualMsg?.[actualType]?.caption || '') + ' 👁️ [view once]'
     }
 
+    const senderCandidates = [
+      m.sender, m.key?.participant, m.key?.participantAlt, m.key?.participantPn, m.key?.remoteJid
+    ].filter(Boolean)
+    linkIdentities(senderCandidates) // سجّل أي ربط جديد بين رقم الهاتف ورقم الليد لنفس الشخص
+
     global._msgCache[msgId] = {
       id:      msgId,
       sender:  m.sender || m.key?.participant || m.key?.remoteJid,
+      senderNums: [...allNums(...senderCandidates)],
       text:    text.slice(0, 500),
       caption: caption.slice(0, 300),
       type,
