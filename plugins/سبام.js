@@ -59,32 +59,16 @@ const varint = (n) => {
 const lenField = (num, buf) => Buffer.concat([varint(num * 8 + 2), varint(buf.length), buf]);
 
 // وقت فك تشفير أي رسالة فيها ستيكر: لو لاقينا حقل 134 (صوت) نخزّنه مرفق بالرسالة نفسها
-//
-// ملحوظة مهمة: الرسالة اللي جوه quotedMessage (يعني اللي بترد عليها) بتتفك تشفيرها بشكل
-// متداخل (recursive) جوه نفس عملية فك تشفير الرسالة الأم، مش Buffer مستقل. فبنتعامل مع
-// الحالتين: Buffer كامل (أول استدعاء)، أو Reader بروتوبوف متابع لنفس الـ Buffer (الاستدعاءات
-// المتداخلة زي quotedMessage) — وفي الحالة التانية بنلتقط البايتات المستهلكة فعليًا بمقارنة
-// موضع القراءة قبل وبعد فك التشفير.
 if (!global._spamDecodeHook) {
   global._spamDecodeHook = true;
   const origDecode = proto.Message.decode;
-  proto.Message.decode = function (input, length) {
-    const isBuf = Buffer.isBuffer(input) || input instanceof Uint8Array;
-    const readerBuf = !isBuf && input && typeof input === 'object' && input.buf ? input.buf : null;
-    const startPos = readerBuf ? input.pos : null;
-
-    const decoded = origDecode.call(this, input, length);
-
+  proto.Message.decode = function (buf, ...args) {
+    const decoded = origDecode.call(this, buf, ...args);
     try {
       if (decoded && decoded.stickerMessage) {
-        let raw = null;
-        if (isBuf) raw = input;
-        else if (readerBuf && typeof startPos === 'number') raw = readerBuf.subarray(startPos, input.pos);
-
-        if (raw) {
-          const f134 = extractField134(Buffer.isBuffer(raw) ? raw : Buffer.from(raw));
-          if (f134) Object.defineProperty(decoded, '__raw134', { value: Buffer.from(f134), enumerable: false });
-        }
+        const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+        const f134 = extractField134(raw);
+        if (f134) Object.defineProperty(decoded, '__raw134', { value: Buffer.from(f134), enumerable: false });
       }
     } catch {}
     return decoded;
