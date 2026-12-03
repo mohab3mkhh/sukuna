@@ -1,7 +1,6 @@
 // plugins/ستيكر-تحويل.js
 //   .لصوره   → ستيكر (عادي أو بصوت) → صورة عادية
 //   .لفيديو  → ستيكر متحرك → فيديو | ستيكر بصوت → فيديو بصوت
-//   .لصوت    → ستيكر بصوت → الصوت لوحده
 
 import { writeFileSync, readFileSync, unlinkSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
@@ -23,6 +22,7 @@ function rawQuoted(m) {
 
 function deepFind(obj, key, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 6) return null
+  if (Buffer.isBuffer(obj) || ArrayBuffer.isView(obj)) return null
   if (obj[key]) return obj[key]
   for (const v of Object.values(obj)) {
     const r = deepFind(v, key, depth + 1)
@@ -32,13 +32,17 @@ function deepFind(obj, key, depth = 0) {
 }
 
 function getAudioSticker(m) {
-  const raw = rawQuoted(m)
-  if (!raw) return null
-  const wrapper = deepFind(raw, 'audioStickerMessage')
-  const sticker = wrapper ? deepFind(wrapper, 'stickerMessage') : deepFind(raw, 'stickerMessage')
-  const audio = sticker?.audioMessage || (wrapper ? deepFind(wrapper, 'audioMessage') : null)
-  if (!sticker || !audio) return null
-  return { sticker, audio }
+  const q = m.quoted
+  // مفيش q نفسه (كبير وفيه مراجع دائرية)
+  const cands = [rawQuoted(m), q?.fakeObj?.message, q?.message, q?.msg].filter(Boolean)
+  for (const c of cands) {
+    const wrapper = deepFind(c, 'audioStickerMessage')
+    const root = wrapper || c
+    const sticker = deepFind(root, 'stickerMessage') || (root.audioMessage ? root : null)
+    const audio = sticker?.audioMessage || deepFind(root, 'audioMessage')
+    if (sticker && audio && (audio.mediaKey || audio.directPath || audio.url)) return { sticker, audio }
+  }
+  return null
 }
 
 // لو الـ mediaKey جاي نص base64 نحوله Buffer
@@ -86,13 +90,17 @@ let handler = async (m, { conn, command }) => {
   const isSticker = audioSticker || mime === 'image/webp' || quoted.mediaType === 'sticker' || quoted.mtype === 'stickerMessage'
   if (!isSticker) return m.reply('⚠️ ريبلاي على ستيكر فقط!')
 
-  if (cmd === 'لصوت' && !audioSticker) return m.reply('⚠️ الستيكر ده ملوش صوت!')
+  if (!audioSticker && cmd === 'لفيديو') {
+    try {
+      console.log('[StickerConverter] مفيش صوت — raw keys:', Object.keys(rawQuoted(m) || {}), '| msg keys:', Object.keys(m.quoted?.msg || {}))
+    } catch {}
+  }
 
   await m.react('⏳')
 
   const ts = Date.now()
   const tmpFiles = []
-  const tmp = (name) => { const p = join(tmpdir(), `${name}_${ts}`); tmpFiles.push(p); return p }
+  const tmp = (name, ext) => { const p = join(tmpdir(), `${name}_${ts}.${ext}`); tmpFiles.push(p); return p }
 
   try {
     const buffer = audioSticker ? await dl(audioSticker.sticker, 'sticker') : await quoted.download()
@@ -102,26 +110,20 @@ let handler = async (m, { conn, command }) => {
     if (cmd === 'لصوره') {
       const img = await sharp(buffer).png().toBuffer()
       await conn.sendMessage(m.chat, { image: img, caption: '🖼️ تم تحويل الستيكر لصورة!' }, { quoted: m })
-
-    /* ===== لصوت ===== */
-    } else if (cmd === 'لصوت') {
-      const audioBuf = await dl(audioSticker.audio, 'audio')
-      await conn.sendMessage(m.chat, { audio: audioBuf, mimetype: 'audio/ogg; codecs=opus', ptt: false }, { quoted: m })
-
     /* ===== لفيديو ===== */
     } else if (cmd === 'لفيديو') {
-      const tmpOut = tmp('out.mp4')
+      const tmpOut = tmp('out', 'mp4')
 
       if (audioSticker) {
         // ستيكر بصوت → فيديو بصوت
         const audioBuf = await dl(audioSticker.audio, 'audio')
-        const tmpAudio = tmp('audio.ogg')
+        const tmpAudio = tmp('audio', 'ogg')
         writeFileSync(tmpAudio, audioBuf)
 
         const anim = await extractFrames(buffer, ts, tmpFiles)
         if (anim) {
           // متحرك: نعمل فيديو صامت ونكرره على مدة الصوت
-          const silent = tmp('silent.mp4')
+          const silent = tmp('silent', 'mp4')
           await ff(['-framerate', String(anim.fps), '-i', anim.pattern, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-vf', EVEN, silent])
           await ff([
             '-stream_loop', '-1', '-i', silent, '-i', tmpAudio,
@@ -130,7 +132,7 @@ let handler = async (m, { conn, command }) => {
           ])
         } else {
           // ثابت: صورة ثابتة طول مدة الصوت
-          const tmpImg = tmp('still.png')
+          const tmpImg = tmp('still', 'png')
           await sharp(buffer)
             .resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 1 } })
             .flatten({ background: '#000000' })
@@ -165,13 +167,13 @@ let handler = async (m, { conn, command }) => {
   } catch (e) {
     console.error('[StickerConverter]', e.message)
     await m.react('❌')
-    m.reply(`❌ خطأ: ${String(e.message).slice(0, 200)}`)
+    m.reply(`❌ خطأ: ${String(e.message).split('\n').pop().slice(0, 200)}`)
   } finally {
     for (const f of tmpFiles) { try { unlinkSync(f) } catch {} }
   }
 }
 
-handler.help = ['لصوره', 'لفيديو',]
+handler.help = ['لصوره', 'لفيديو']
 handler.tags = ['tools']
 handler.command = /^(لصوره|لفيديو)$/i
 
