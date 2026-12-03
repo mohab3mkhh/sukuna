@@ -1,6 +1,6 @@
 // plugins/تفاعل-ستيكر.js
 // ⛩️ SUKUNA STICKER REACT
-// كل شخص يضيف لحد 3 ستيكرات، وكل ما يبعت رسالة البوت يتفاعل عليها بواحد منهم
+// كل شخص يضيف لحد 3 ستيكرات، وكل ما يبعت رسالة البوت يتفاعل عليها بكل ستيكراته
 // (الستيكر بيظهر ملتصق تحت رسالته زي التفاعل — messageAssociation).
 //   .تفاعل_ستيكر اضف        (ريبلاي على ستيكر)
 //   .تفاعل_ستيكر قائمة
@@ -12,7 +12,7 @@ import fs from 'fs'
 import path from 'path'
 
 const MAX_STICKERS = 3
-const COOLDOWN_MS = 3000
+const COOLDOWN_MS = 5000
 const DB_DIR = './data'
 const DB_FILE = path.join(DB_DIR, 'sticker-reactions.json')
 
@@ -133,7 +133,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
             `${usedPrefix + command} حذف <رقم>\n` +
             `${usedPrefix + command} مسح\n` +
             `${usedPrefix + command} ايقاف | تشغيل\n\n` +
-            `بعد ما تضيف ستيكر، كل رسالة تبعتها البوت هيتفاعل عليها بواحد من ستيكراتك (أقصى ${MAX_STICKERS}).`
+            `بعد ما تضيف ستيكر، كل رسالة تبعتها البوت هيتفاعل عليها بكل ستيكراتك (أقصى ${MAX_STICKERS}).`
         )
     }
 
@@ -222,14 +222,16 @@ handler.before = async function (m, { conn }) {
         if (now - (lastReact.get(found.key) || 0) < COOLDOWN_MS) return false
         lastReact.set(found.key, now)
 
-        const pick = found.user.stickers[Math.floor(Math.random() * found.user.stickers.length)]
-
-        await conn.relayMessage(m.chat, {
-            messageContextInfo: {
-                messageAssociation: { associationType: 11, parentMessageKey: m.key }
-            },
-            stickerMessage: toMessage(pick)
-        }, {})
+        // بيتفاعل بكل ستيكراتك (حتى 3) واحد ورا التاني
+        for (const st of found.user.stickers) {
+            await conn.relayMessage(m.chat, {
+                messageContextInfo: {
+                    messageAssociation: { associationType: 11, parentMessageKey: m.key }
+                },
+                stickerMessage: toMessage(st)
+            }, {})
+            await new Promise(r => setTimeout(r, 400))
+        }
     } catch (e) {
         console.error('[تفاعل_ستيكر:before]', e?.message)
     }
