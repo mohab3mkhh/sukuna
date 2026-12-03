@@ -1,4 +1,5 @@
 // roblox-power-guess-full.js
+import axios from 'axios';
 import { sendButtons, btn, getButtonId } from '../lib/buttons.js';
 
 const gameDuration = 60000;
@@ -60,30 +61,55 @@ function clearGame(conn, id) {
   if (conn.robloxGame) delete conn.robloxGame[id];
 }
 
-async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
+async function fetchImageBuffer(url) {
+  if (!url) return null;
   try {
-    if (typeof sendButtons === 'function') {
+    const res = await axios.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 15000,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    const buf = Buffer.from(res.data);
+    return buf.length > 1000 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
+  const imgBuf = await fetchImageBuffer(image);
+  const mediaInput = imgBuf || (image ? { url: image } : undefined);
+
+  if (typeof sendButtons === 'function') {
+    try {
       return await sendButtons(conn, chatId, {
         title: `⚡ ${botname}`,
         text,
         footer: FOOTER,
-        image,
+        ...(mediaInput ? { image: mediaInput } : {}),
         buttons
       }, m);
+    } catch (e) {
+      console.error('[روبلوكس] sendButtons فشل:', e?.message || e);
     }
-  } catch (e) {
-    console.error('[روبلوكس] sendButtons فشل، تجربة إرسال مباشر:', e?.message || e);
+
+    try {
+      return await sendButtons(conn, chatId, {
+        title: `⚡ ${botname}`,
+        text,
+        footer: FOOTER,
+        buttons
+      }, m);
+    } catch (e2) {
+      console.error('[روبلوكس] sendButtons بدون صورة فشل:', e2?.message || e2);
+    }
   }
 
-  try {
-    if (image) {
-      return await conn.sendMessage(chatId, {
-        image: { url: image },
-        caption: `${text}\n\n> ${FOOTER}`
-      }, { quoted: m });
-    }
-  } catch (imgErr) {
-    console.error('[روبلوكس] فشل إرسال الصورة، إرسال نص بديل:', imgErr?.message || imgErr);
+  if (imgBuf) {
+    return await conn.sendMessage(chatId, {
+      image: imgBuf,
+      caption: `${text}\n\n> ${FOOTER}`
+    }, { quoted: m });
   }
 
   return await conn.sendMessage(chatId, {
@@ -214,7 +240,7 @@ async function startNewGame(m, conn) {
   } catch (err) {
     clearGame(conn, id);
     console.error('[روبلوكس] فشل بدء اللعبة:', err?.message || err);
-    await conn.reply(id, '❌ تعذر إرسال سؤال اللعبة، جرّب مرة أخرى.', m);
+    await conn.reply(id, `❌ تعذر إرسال سؤال اللعبة (${err?.message || 'خطأ غير معروف'})، جرّب مرة أخرى.`, m);
   }
 }
 
