@@ -214,7 +214,34 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
     return m.reply('❌ لازم ترد على الملصق اللي عايز تبعته');
   }
 
-  const raw134 = quoted.message?.__raw134 || quoted.msg?.__raw134 || null;
+  // بندوّر على الكائن الحقيقي اللي اتفك تشفيره والصق عليه حقل الصوت، من كل الأماكن المحتملة
+  // لأن مكتبات البوتات المختلفة بتغلّف الرد (quoted) بأشكال مختلفة
+  function findQuotedMessageObj(m, quoted) {
+    const candidates = [
+      quoted,
+      quoted?.message,
+      quoted?.msg,
+      quoted?.fakeObj?.message,
+      m.message?.extendedTextMessage?.contextInfo?.quotedMessage,
+      m.message?.imageMessage?.contextInfo?.quotedMessage,
+      m.message?.videoMessage?.contextInfo?.quotedMessage,
+      m.message?.stickerMessage?.contextInfo?.quotedMessage,
+      m.message?.conversation ? null : null,
+    ].filter(Boolean);
+    return candidates.find(c => c && (c.__raw134 || c.stickerMessage?.__raw134));
+  }
+
+  const qObj = findQuotedMessageObj(m, quoted);
+  const raw134 = qObj?.__raw134 || qObj?.stickerMessage?.__raw134 || null;
+
+  // تشخيص مؤقت: لو برضو مالقيناش صوت، نطبع في الكونسول شكل الكائن عشان نعرف نظبطه
+  if (!raw134) {
+    try {
+      console.log('[سبام:تشخيص] quoted keys:', Object.keys(quoted || {}));
+      console.log('[سبام:تشخيص] quoted.message keys:', Object.keys(quoted?.message || {}));
+      console.log('[سبام:تشخيص] m.message keys:', Object.keys(m.message || {}));
+    } catch {}
+  }
 
   let entry;
   if (raw134) {
