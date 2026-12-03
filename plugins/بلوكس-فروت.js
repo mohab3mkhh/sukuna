@@ -232,11 +232,8 @@ async function startNewGame(m, conn) {
     timer
   };
 
-  const choicesText = options.map((o, i) => `${i + 1} - ${o}`).join('\n');
   const message = `
 > ‹◝ احـزر قـدرة روبـلـوكـس↬
-
-${choicesText}
 
 *┐┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈┌*
 > *↬⌯وقـت الاجـابـة: ${(gameDuration / 1000).toFixed(2)} ثـواني*
