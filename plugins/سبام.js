@@ -81,12 +81,20 @@ if (!global._spamDecodeHook) {
         if (isBuf) raw = input;
         else if (readerBuf && typeof startPos === 'number') raw = readerBuf.subarray(startPos, input.pos);
 
+        console.log(
+          '[سبام:hook] stickerMessage decoded | isBuf=%s | hasReaderBuf=%s | rawLen=%s',
+          isBuf, Boolean(readerBuf), raw ? raw.length : 'null'
+        );
+
         if (raw) {
           const f134 = extractField134(Buffer.isBuffer(raw) ? raw : Buffer.from(raw));
+          console.log('[سبام:hook] extractField134 result length:', f134 ? f134.length : 'null (مفيش حقل 134 في البايتات دي)');
           if (f134) Object.defineProperty(decoded, '__raw134', { value: Buffer.from(f134), enumerable: false });
         }
       }
-    } catch {}
+    } catch (e) {
+      console.log('[سبام:hook] exception:', e?.message || e);
+    }
     return decoded;
   };
 }
