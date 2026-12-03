@@ -10,6 +10,8 @@ import * as baileys from '@whiskeysockets/baileys';
 
 const { proto } = baileys;
 
+console.log('[سبام] الملف اتحمّل - وقت:', new Date().toISOString());
+
 const SPAM_FILE = join(process.cwd(), 'spam_data.json');
 const OWNER = process.env.OWNER_NUMBER || '201036547166';
 
