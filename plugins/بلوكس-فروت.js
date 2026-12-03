@@ -54,6 +54,12 @@ const robloxQuestions = [
 
 const normAnswer = s => String(s || '').trim().toLowerCase();
 
+function clearGame(conn, id) {
+  const g = conn.robloxGame?.[id];
+  if (g?.timer) clearTimeout(g.timer);
+  if (conn.robloxGame) delete conn.robloxGame[id];
+}
+
 async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
   try {
     if (typeof sendButtons === 'function') {
@@ -66,15 +72,23 @@ async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
       }, m);
     }
   } catch (e) {
-    console.error('[روبلوكس] sendButtons fallback:', e?.message || e);
+    console.error('[روبلوكس] sendButtons فشل، تجربة إرسال مباشر:', e?.message || e);
   }
 
-  if (typeof conn.sendButton === 'function') {
-    const legacyButtons = buttons.map(b => [b.label || b.text || 'خيار', b.id || game]);
-    return await conn.sendButton(chatId, text, `> ${botname}`, image, legacyButtons, null, m);
+  try {
+    if (image) {
+      return await conn.sendMessage(chatId, {
+        image: { url: image },
+        caption: `${text}\n\n> ${FOOTER}`
+      }, { quoted: m });
+    }
+  } catch (imgErr) {
+    console.error('[روبلوكس] فشل إرسال الصورة، إرسال نص بديل:', imgErr?.message || imgErr);
   }
 
-  return await conn.sendMessage(chatId, image ? { image: { url: image }, caption: text } : { text }, { quoted: m });
+  return await conn.sendMessage(chatId, {
+    text: `${text}\n\n> ${FOOTER}`
+  }, { quoted: m });
 }
 
 function buildReplayButtons() {
@@ -112,8 +126,7 @@ async function processGuess(m, conn, rawInput, fromButton = false) {
   }
 
   if (normAnswer(input) === 'انسحب' || normAnswer(input) === 'انسحاب') {
-    clearTimeout(currentGame.timer);
-    delete conn.robloxGame[id];
+    clearGame(conn, id);
     await sendGameCard(conn, id, m, {
       text: `> *◞😅◜ انسحبت! كانت الإجابة الصحيحة: ${targetName}*`,
       image: poster,
@@ -129,8 +142,7 @@ async function processGuess(m, conn, rawInput, fromButton = false) {
         global.db.data.users[m.sender].exp = (global.db.data.users[m.sender].exp || 0) + poin;
       }
     } catch {}
-    clearTimeout(currentGame.timer);
-    delete conn.robloxGame[id];
+    clearGame(conn, id);
     await sendGameCard(conn, id, m, {
       text: `> *◞🎊◜ أحسنت! ربحت ${poin} نقطة.*`,
       image: poster,
@@ -140,8 +152,7 @@ async function processGuess(m, conn, rawInput, fromButton = false) {
   }
 
   try { await m.react('❌'); } catch {}
-  clearTimeout(currentGame.timer);
-  delete conn.robloxGame[id];
+  clearGame(conn, id);
   await sendGameCard(conn, id, m, {
     text: `> *◞❌◜ خطأ! الإجابة كانت: ${targetName}*`,
     image: poster,
@@ -155,7 +166,7 @@ async function startNewGame(m, conn) {
   conn.robloxGame = conn.robloxGame || {};
 
   if (conn.robloxGame[id]) {
-    return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+    return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*\nاكتب *.روبلوكس اعادة* لبدء جولة جديدة.', m);
   }
 
   const question = robloxQuestions[Math.floor(Math.random() * robloxQuestions.length)];
@@ -169,7 +180,7 @@ async function startNewGame(m, conn) {
   options.sort(() => Math.random() - 0.5);
 
   const timer = setTimeout(() => {
-    delete conn.robloxGame[id];
+    clearGame(conn, id);
     sendGameCard(conn, id, m, {
       text: `> *◞⏰◜ انتهى الوقت! الإجابة كانت: ${question.name}*`,
       image: poster,
@@ -194,11 +205,17 @@ async function startNewGame(m, conn) {
 *┘┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈└*
 `.trim();
 
-  await sendGameCard(conn, id, m, {
-    text: message,
-    image: question.img,
-    buttons: buildChoiceButtons(options)
-  });
+  try {
+    await sendGameCard(conn, id, m, {
+      text: message,
+      image: question.img,
+      buttons: buildChoiceButtons(options)
+    });
+  } catch (err) {
+    clearGame(conn, id);
+    console.error('[روبلوكس] فشل بدء اللعبة:', err?.message || err);
+    await conn.reply(id, '❌ تعذر إرسال سؤال اللعبة، جرّب مرة أخرى.', m);
+  }
 }
 
 export async function handler(m, { text, conn }) {
@@ -206,9 +223,15 @@ export async function handler(m, { text, conn }) {
   conn.robloxGame = conn.robloxGame || {};
   const cleanText = String(text || '').trim();
 
+  if (/^(اعادة|إعادة|الغاء|إلغاء|reset|cancel)$/i.test(cleanText)) {
+    clearGame(conn, id);
+    await startNewGame(m, conn);
+    return;
+  }
+
   if (conn.robloxGame[id]) {
     if (!cleanText) {
-      return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+      return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*\nاكتب *.روبلوكس اعادة* لبدء جولة جديدة.', m);
     }
     await processGuess(m, conn, cleanText, false);
     return;
