@@ -1,7 +1,7 @@
 // plugins/تفاعل-ستيكر.js
 // ⛩️ SUKUNA STICKER REACT
-// كل شخص يضيف لحد 3 ستيكرات، وكل ما يبعت رسالة البوت يتفاعل عليها بكل ستيكراته
-// (الستيكر بيظهر ملتصق تحت رسالته زي التفاعل — messageAssociation).
+// كل شخص يضيف لحد 3 ستيكرات (ونفس الستيكر ينفع يتكرر)، وصاحب البوت بس لحد 10.
+// كل ما يبعت رسالة البوت يتفاعل عليها بكل ستيكراته (الستيكر بيظهر ملتصق تحت رسالته — messageAssociation).
 //   .تفاعل_ستيكر اضف        (ريبلاي على ستيكر)
 //   .تفاعل_ستيكر قائمة
 //   .تفاعل_ستيكر حذف 2
@@ -11,7 +11,9 @@
 import fs from 'fs'
 import path from 'path'
 
-const MAX_STICKERS = 3
+const MAX_STICKERS = 3        // الحد العادي لأي حد
+const OWNER_MAX_STICKERS = 10 // الحد لصاحب البوت بس
+const OWNER_NUMBER = '201036547166'
 const COOLDOWN_MS = 5000
 const DB_DIR = './data'
 const DB_FILE = path.join(DB_DIR, 'sticker-reactions.json')
@@ -19,6 +21,9 @@ const DB_FILE = path.join(DB_DIR, 'sticker-reactions.json')
 const num = (j) => String(j || '').split('@')[0].split(':')[0]
 const idsOf = (m) => [...new Set([m.sender, m.key?.participant, m.key?.participantAlt, m.key?.participantPn]
     .filter(Boolean).map(num))]
+
+// الحد الأقصى المسموح له حسب الهوية (صاحب البوت بياخد حد أعلى)
+const maxFor = (ids) => ids.includes(OWNER_NUMBER) ? OWNER_MAX_STICKERS : MAX_STICKERS
 
 /* ---------- التخزين (قاعدة بيانات البوت لو موجودة، وإلا ملف JSON) ---------- */
 function store() {
@@ -124,6 +129,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
     const ids = idsOf(m)
     const primary = ids[0]
     const found = findUser(ids)
+    const limit = maxFor(ids)
 
     if (!sub) {
         return m.reply(
@@ -133,7 +139,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
             `${usedPrefix + command} حذف <رقم>\n` +
             `${usedPrefix + command} مسح\n` +
             `${usedPrefix + command} ايقاف | تشغيل\n\n` +
-            `بعد ما تضيف ستيكر، كل رسالة تبعتها البوت هيتفاعل عليها بكل ستيكراتك (أقصى ${MAX_STICKERS}).`
+            `بعد ما تضيف ستيكر، كل رسالة تبعتها البوت هيتفاعل عليها بكل ستيكراتك (أقصى ${limit}).`
         )
     }
 
@@ -151,9 +157,9 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
         const key = found?.key || primary
         for (const id of ids) if (id !== key) s.alias[id] = key
 
-        if (rec.stickers.some(x => x.fileSha256 === prepared.fileSha256)) return m.reply('ℹ️ الستيكر ده مضاف عندك قبل كده')
-        if (rec.stickers.length >= MAX_STICKERS) {
-            return m.reply(`❌ وصلت للحد الأقصى (${MAX_STICKERS}/${MAX_STICKERS})\nاحذف واحد الأول: ${usedPrefix + command} حذف <رقم>`)
+        // ملحوظة: مبقيناش بنمنع تكرار نفس الستيكر، ينفع تضيفه أكتر من مرة
+        if (rec.stickers.length >= limit) {
+            return m.reply(`❌ وصلت للحد الأقصى (${limit}/${limit})\nاحذف واحد الأول: ${usedPrefix + command} حذف <رقم>`)
         }
 
         rec.stickers.push(prepared)
@@ -165,7 +171,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
             `⚙️ *إضافة ستيكر*\n\n` +
             `➜ *الهوية:* ${m.sender}\n` +
             `➜ *نوع الهوية:* ${idType}\n` +
-            `➜ *رقم الستيكر:* ${rec.stickers.length}/${MAX_STICKERS}\n` +
+            `➜ *رقم الستيكر:* ${rec.stickers.length}/${limit}\n` +
             `➜ *الحالة:* ✅ تم الحفظ`
         )
     }
@@ -175,7 +181,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
 
     /* ===== قائمة ===== */
     if (['قائمة', 'القائمة', 'list'].includes(sub)) {
-        await m.reply(`🎭 *ستيكراتك (${rec.stickers.length}/${MAX_STICKERS})* — ${rec.enabled ? '✅ مفعّل' : '⏸️ موقوف'}\nبالترتيب 1 → ${rec.stickers.length}:`)
+        await m.reply(`🎭 *ستيكراتك (${rec.stickers.length}/${limit})* — ${rec.enabled ? '✅ مفعّل' : '⏸️ موقوف'}\nبالترتيب 1 → ${rec.stickers.length}:`)
         for (const st of rec.stickers) {
             await conn.relayMessage(m.chat, { stickerMessage: toMessage(st) }, {})
         }
@@ -188,7 +194,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
         if (!n || n < 1 || n > rec.stickers.length) return m.reply(`❌ اكتب رقم من 1 إلى ${rec.stickers.length}`)
         rec.stickers.splice(n - 1, 1)
         save()
-        return m.reply(`✅ تم حذف الستيكر رقم ${n}\n📦 المتبقي: ${rec.stickers.length}/${MAX_STICKERS}`)
+        return m.reply(`✅ تم حذف الستيكر رقم ${n}\n📦 المتبقي: ${rec.stickers.length}/${limit}`)
     }
 
     /* ===== مسح ===== */
@@ -222,7 +228,7 @@ handler.before = async function (m, { conn }) {
         if (now - (lastReact.get(found.key) || 0) < COOLDOWN_MS) return false
         lastReact.set(found.key, now)
 
-        // بيتفاعل بكل ستيكراتك (حتى 3) واحد ورا التاني
+        // بيتفاعل بكل ستيكراتك (حتى الحد المسموح ليك) واحد ورا التاني
         for (const st of found.user.stickers) {
             await conn.relayMessage(m.chat, {
                 messageContextInfo: {
