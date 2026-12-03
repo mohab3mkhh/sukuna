@@ -1,0 +1,265 @@
+// roblox-power-guess-full.js
+import { sendButtons, btn, getButtonId } from '../lib/buttons.js';
+
+const gameDuration = 60000;
+const poin = 2000;
+const game = '.روبلوكس';
+const botname = 'Roblox';
+const FOOTER = '⛩️ SUKUNA BOT ⛩️';
+const poster = 'https://qu.ax/qlqve.jpg';
+
+const robloxQuestions = [
+  { name: 'سبايدر', img: 'https://files.catbox.moe/qn76xq.jpg' },
+  { name: 'زلزال', img: 'https://files.catbox.moe/l9ljoj.jpg' },
+  { name: 'ساوند', img: 'https://files.catbox.moe/dovz80.jpg' },
+  { name: 'ربر', img: 'https://files.catbox.moe/e7dmcj.jpg' },
+  { name: 'روكيت', img: 'https://files.catbox.moe/wmttr9.jpg' },
+  { name: 'جوست', img: 'https://files.catbox.moe/fi8zk0.jpg' },
+  { name: 'بورتال', img: 'https://files.catbox.moe/xcguq8.jpg' },
+  { name: 'غاز', img: 'https://files.catbox.moe/a07dg3.jpg' },
+  { name: 'كيتسوني', img: 'https://files.catbox.moe/p2xzc5.jpg' },
+  { name: 'دراجون', img: 'https://files.catbox.moe/4o604s.jpg' },
+  { name: 'بومب', img: 'https://files.catbox.moe/sqbqu5.jpg' },
+  { name: 'سموك', img: 'https://files.catbox.moe/wi37po.jpg' },
+  { name: 'يتي', img: 'https://files.catbox.moe/9zalee.jpg' },
+  { name: 'دايموند', img: 'https://files.catbox.moe/0e36mi.jpg' },
+  { name: 'لايت', img: 'https://files.catbox.moe/juwiw4.jpg' },
+  { name: 'بودا', img: 'https://files.catbox.moe/neburw.jpg' },
+  { name: 'ساند', img: 'https://files.catbox.moe/1t4sku.jpg' },
+  { name: 'ماجما', img: 'https://files.catbox.moe/gvau80.jpg' },
+  { name: 'فونيكس', img: 'https://files.catbox.moe/k31bio.jpg' },
+  { name: 'جرافتي', img: 'https://files.catbox.moe/k2afi7.jpg' },
+  { name: 'ماموث', img: 'https://files.catbox.moe/nkh9lf.jpg' },
+  { name: 'ايجيل', img: 'https://files.catbox.moe/egfj1u.jpg' },
+  { name: 'موتشي', img: 'https://files.catbox.moe/1zmoiw.jpg' },
+  { name: 'سيبريت', img: 'https://files.catbox.moe/f4bcp4.jpg' },
+  { name: 'ايس', img: 'https://files.catbox.moe/rv7q9r.jpg' },
+  { name: 'سبن', img: 'https://files.catbox.moe/do4q0e.jpg' },
+  { name: 'كونترول', img: 'https://files.catbox.moe/d2h0ik.jpg' },
+  { name: 'بليزرد', img: 'https://files.catbox.moe/bp9c0x.jpg' },
+  { name: 'سبرينج', img: 'https://files.catbox.moe/hmsrxx.jpg' },
+  { name: 'شوب', img: 'https://files.catbox.moe/grazes.jpg' },
+  { name: 'تايجر', img: 'https://files.catbox.moe/64mvwy.jpg' },
+  { name: 'شادو', img: 'https://files.catbox.moe/z3fjzg.jpg' },
+  { name: 'سبايك', img: 'https://files.catbox.moe/m1yiv8.jpg' },
+  { name: 'برق', img: 'https://files.catbox.moe/xtcw5o.jpg' },
+  { name: 'فليم', img: 'https://files.catbox.moe/k2n7f5.jpg' },
+  { name: 'دارك', img: 'https://files.catbox.moe/dcpwte.jpg' },
+  { name: 'لوف', img: 'https://files.catbox.moe/5ybt5j.jpg' },
+  { name: 'تيركس', img: 'https://files.catbox.moe/nwmhsd.jpg' },
+  { name: 'تيركس', img: 'https://files.catbox.moe/dbv99s.jpg' },
+  { name: 'كريتون', img: 'https://files.catbox.moe/b0fvis.jpg' },
+  { name: 'باين', img: 'https://files.catbox.moe/fholnb.jpg' }
+];
+
+const normAnswer = s => String(s || '').trim().toLowerCase();
+
+async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
+  try {
+    if (typeof sendButtons === 'function') {
+      return await sendButtons(conn, chatId, {
+        title: `⚡ ${botname}`,
+        text,
+        footer: FOOTER,
+        image,
+        buttons
+      }, m);
+    }
+  } catch (e) {
+    console.error('[روبلوكس] sendButtons fallback:', e?.message || e);
+  }
+
+  if (typeof conn.sendButton === 'function') {
+    const legacyButtons = buttons.map(b => [b.label || b.text || 'خيار', b.id || game]);
+    return await conn.sendButton(chatId, text, `> ${botname}`, image, legacyButtons, null, m);
+  }
+
+  return await conn.sendMessage(chatId, image ? { image: { url: image }, caption: text } : { text }, { quoted: m });
+}
+
+function buildReplayButtons() {
+  return [
+    btn.quickReply('↬⌯الـمــ↪️ـزيـد‹◝', 'rbx_replay')
+  ];
+}
+
+function buildChoiceButtons(options) {
+  return [
+    ...options.map((opt, idx) => btn.quickReply(`✦┇${opt}┇✦`, `rbx_ans_${idx}`)),
+    btn.quickReply('◞انـسـحـاب🏃‍♂️◜', 'rbx_surrender')
+  ];
+}
+
+async function processGuess(m, conn, rawInput, fromButton = false) {
+  const id = m.chat;
+  conn.robloxGame = conn.robloxGame || {};
+  const currentGame = conn.robloxGame[id];
+  const input = String(rawInput || '').trim();
+
+  if (!currentGame) {
+    if (fromButton) {
+      await startNewGame(m, conn);
+      return true;
+    }
+    return false;
+  }
+
+  const targetName = currentGame.question.name;
+
+  if (!input) {
+    await conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+    return true;
+  }
+
+  if (normAnswer(input) === 'انسحب' || normAnswer(input) === 'انسحاب') {
+    clearTimeout(currentGame.timer);
+    delete conn.robloxGame[id];
+    await sendGameCard(conn, id, m, {
+      text: `> *◞😅◜ انسحبت! كانت الإجابة الصحيحة: ${targetName}*`,
+      image: poster,
+      buttons: buildReplayButtons()
+    });
+    return true;
+  }
+
+  if (normAnswer(input) === normAnswer(targetName)) {
+    try { await m.react('✅'); } catch {}
+    try {
+      if (global.db?.data?.users?.[m.sender]) {
+        global.db.data.users[m.sender].exp = (global.db.data.users[m.sender].exp || 0) + poin;
+      }
+    } catch {}
+    clearTimeout(currentGame.timer);
+    delete conn.robloxGame[id];
+    await sendGameCard(conn, id, m, {
+      text: `> *◞🎊◜ أحسنت! ربحت ${poin} نقطة.*`,
+      image: poster,
+      buttons: buildReplayButtons()
+    });
+    return true;
+  }
+
+  try { await m.react('❌'); } catch {}
+  clearTimeout(currentGame.timer);
+  delete conn.robloxGame[id];
+  await sendGameCard(conn, id, m, {
+    text: `> *◞❌◜ خطأ! الإجابة كانت: ${targetName}*`,
+    image: poster,
+    buttons: buildReplayButtons()
+  });
+  return true;
+}
+
+async function startNewGame(m, conn) {
+  const id = m.chat;
+  conn.robloxGame = conn.robloxGame || {};
+
+  if (conn.robloxGame[id]) {
+    return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+  }
+
+  const question = robloxQuestions[Math.floor(Math.random() * robloxQuestions.length)];
+  const options = [question.name];
+
+  while (options.length < 4) {
+    const opt = robloxQuestions[Math.floor(Math.random() * robloxQuestions.length)].name;
+    if (!options.includes(opt)) options.push(opt);
+  }
+
+  options.sort(() => Math.random() - 0.5);
+
+  const timer = setTimeout(() => {
+    delete conn.robloxGame[id];
+    sendGameCard(conn, id, m, {
+      text: `> *◞⏰◜ انتهى الوقت! الإجابة كانت: ${question.name}*`,
+      image: poster,
+      buttons: buildReplayButtons()
+    }).catch(() => {});
+  }, gameDuration);
+
+  conn.robloxGame[id] = {
+    starter: m,
+    question,
+    options,
+    timer
+  };
+
+  const message = `
+> ‹◝ احـزر قـدرة روبـلـوكـس↬
+
+*┐┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈┌*
+> *↬⌯وقـت الاجـابـة: ${(gameDuration / 1000).toFixed(2)} ثـواني*
+> *↬⌯الـجـائـزة: ${poin} نـقـاط*
+> *انسـحـب؟ اضـغـط ◞انـسـحـاب◜*
+*┘┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈└*
+`.trim();
+
+  await sendGameCard(conn, id, m, {
+    text: message,
+    image: question.img,
+    buttons: buildChoiceButtons(options)
+  });
+}
+
+export async function handler(m, { text, conn }) {
+  const id = m.chat;
+  conn.robloxGame = conn.robloxGame || {};
+  const cleanText = String(text || '').trim();
+
+  if (conn.robloxGame[id]) {
+    if (!cleanText) {
+      return conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+    }
+    await processGuess(m, conn, cleanText, false);
+    return;
+  }
+
+  if (!cleanText) {
+    await startNewGame(m, conn);
+  } else {
+    try { await m.react('👇🏻'); } catch {}
+    await sendGameCard(conn, id, m, {
+      text: '> *اللعبة غير فعالة حالياً.*',
+      image: poster,
+      buttons: buildReplayButtons()
+    });
+  }
+}
+
+handler.before = async function (m, { conn }) {
+  const id = m.chat;
+  conn.robloxGame = conn.robloxGame || {};
+  const buttonId = getButtonId ? getButtonId(m) : '';
+  if (!buttonId) return false;
+
+  if (buttonId === 'rbx_replay') {
+    if (conn.robloxGame[id]) {
+      await conn.reply(id, '> *◞❕◜ هـنـاك لـعـبـة قـيـد الـتـشـغـيـل.*', m);
+      return true;
+    }
+    await startNewGame(m, conn);
+    return true;
+  }
+
+  if (buttonId === 'rbx_surrender') {
+    return await processGuess(m, conn, 'انسحب', true);
+  }
+
+  const ansMatch = buttonId.match(/^rbx_ans_(\d+)$/);
+  if (ansMatch) {
+    const idx = parseInt(ansMatch[1], 10);
+    const currentGame = conn.robloxGame[id];
+    const chosen = currentGame?.options?.[idx];
+    if (chosen) {
+      return await processGuess(m, conn, chosen, true);
+    }
+  }
+
+  return false;
+};
+
+handler.help = ['روبلوكس'];
+handler.tags = ['العاب'];
+handler.command = ['روبلوكس'];
+
+export default handler;
