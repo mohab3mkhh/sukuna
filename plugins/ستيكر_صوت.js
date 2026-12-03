@@ -338,7 +338,7 @@ const keyOf = (m) => `${m.chat}:${m.sender}`
 
 async function buildAndSend(conn, m, stickerBuf, rawAudio) {
   // واتساب بيرفض يشغّل صوت الملصق لو طويل — الحد ده بالثواني (غيّره من هنا أو من STICKER_AUDIO_MAX)
-  const MAX_SECS = Number(process.env.STICKER_AUDIO_MAX) || 30
+  const MAX_SECS = Number(process.env.STICKER_AUDIO_MAX) || 60
   const { buf: opusBuf, seconds: realSecs } = await toOpusOggBuffer(rawAudio, MAX_SECS)
 
   const stickerMedia = await runWithSocket(conn, () =>
