@@ -1,16 +1,102 @@
 /**
  * plugins/spam.js
- * بعت ملصق كل X دقيقة مع حفظ الحالة
+ * بعت ملصق (عادي أو ملصق بصوت) كل X دقيقة مع حفظ الحالة
  */
 
 import { writeFileSync, readFileSync, existsSync } from 'fs';
 import { join } from 'path';
+import { randomBytes } from 'crypto';
+import * as baileys from '@whiskeysockets/baileys';
 
-const SPAM_FILE  = join(process.cwd(), 'spam_data.json');
-const OWNER      = process.env.OWNER_NUMBER || '201036547166';
+const { proto } = baileys;
+
+const SPAM_FILE = join(process.cwd(), 'spam_data.json');
+const OWNER = process.env.OWNER_NUMBER || '201036547166';
 
 if (!global._spamIntervals) global._spamIntervals = {};
-if (!global._spamReady)     global._spamReady     = false;
+if (!global._spamReady) global._spamReady = false;
+
+// ══════════════════════════════════════════════════
+//  دعم "ستيكر بصوت" (فورمات واتساب الخاص بالملصقات الموسيقية)
+//  بنمسك البايتات الخام لحقل 134 وقت فك التشفير، وبنرجّعها تاني وقت الإرسال
+// ══════════════════════════════════════════════════
+
+function rv(b, i) {
+  let r = 0, s = 0;
+  while (i < b.length) {
+    const c = b[i++];
+    r += (c & 0x7f) * 2 ** s; s += 7;
+    if (c < 0x80) return [r, i];
+    if (s > 63) break;
+  }
+  return [0, -1];
+}
+
+// بيدوّر على حقل 134 (ستيكر بصوت) في أعلى مستوى من رسالة واتساب الخام ويرجّع البايتات بتاعته زي ما هي
+function extractField134(buf) {
+  let i = 0;
+  while (i < buf.length) {
+    let tag; [tag, i] = rv(buf, i); if (i < 0) return null;
+    const f = Math.floor(tag / 8), w = tag % 8;
+    if (w === 0) { let v; [v, i] = rv(buf, i); if (i < 0) return null; }
+    else if (w === 2) {
+      let l; [l, i] = rv(buf, i); if (i < 0 || i + l > buf.length) return null;
+      if (f === 134) return buf.subarray(i, i + l);
+      i += l;
+    } else if (w === 1) { i += 8; }
+    else if (w === 5) { i += 4; }
+    else return null;
+  }
+  return null;
+}
+
+const varint = (n) => {
+  const o = [];
+  while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128); }
+  o.push(n);
+  return Buffer.from(o);
+};
+const lenField = (num, buf) => Buffer.concat([varint(num * 8 + 2), varint(buf.length), buf]);
+
+// وقت فك تشفير أي رسالة فيها ستيكر: لو لاقينا حقل 134 (صوت) نخزّنه مرفق بالرسالة نفسها
+if (!global._spamDecodeHook) {
+  global._spamDecodeHook = true;
+  const origDecode = proto.Message.decode;
+  proto.Message.decode = function (buf, ...args) {
+    const decoded = origDecode.call(this, buf, ...args);
+    try {
+      if (decoded && decoded.stickerMessage) {
+        const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+        const f134 = extractField134(raw);
+        if (f134) Object.defineProperty(decoded, '__raw134', { value: Buffer.from(f134), enumerable: false });
+      }
+    } catch {}
+    return decoded;
+  };
+}
+
+// وقت تشفير أي رسالة عليها __stkSong: نزوّد حقل 134 (ستيكر بصوت) زي ما واتساب بيعمل بالظبط
+if (!global.__stkSongEncHook) {
+  global.__stkSongEncHook = true;
+  const origEncode = proto.Message.encode;
+  proto.Message.encode = function (msg, writer) {
+    const w = origEncode.call(this, msg, writer);
+    if (msg && msg.__stkSong) w.uint32(134 * 8 + 2).bytes(msg.__stkSong);
+    return w;
+  };
+}
+
+async function sendSticker(conn, chatId, entry) {
+  if (entry.raw134) {
+    // ستيكر بصوت: نعيد بعت نفس البايتات الخام اللي جت من الرسالة الأصلية
+    const msg = proto.Message.create({ messageContextInfo: { messageSecret: randomBytes(32) } });
+    msg.__stkSong = Buffer.from(entry.raw134, 'base64');
+    const messageId = baileys.generateMessageIDV2?.(conn.user?.id) || baileys.generateMessageID();
+    await conn.relayMessage(chatId, msg, { messageId });
+  } else {
+    await conn.sendMessage(chatId, { sticker: Buffer.from(entry.stickerB64, 'base64') });
+  }
+}
 
 // ══════════════════════════════════════════════════
 //  حفظ وقراءة البيانات
@@ -26,6 +112,27 @@ function loadSpamData() {
   return {};
 }
 
+function startInterval(conn, chatId, entry) {
+  if (global._spamIntervals[chatId]) clearInterval(global._spamIntervals[chatId]);
+  global._spamIntervals[chatId] = setInterval(async () => {
+    try {
+      await sendSticker(conn, chatId, entry);
+    } catch (e) {
+      console.error('[Spam interval]', e.message);
+      const d = loadSpamData();
+      if (d[chatId]) {
+        d[chatId].errors = (d[chatId].errors || 0) + 1;
+        if (d[chatId].errors >= 3) {
+          clearInterval(global._spamIntervals[chatId]);
+          delete global._spamIntervals[chatId];
+          delete d[chatId];
+        }
+        saveSpamData(d);
+      }
+    }
+  }, entry.minutes * 60 * 1000);
+}
+
 // ══════════════════════════════════════════════════
 //  استرجاع السبام بعد restart
 // ══════════════════════════════════════════════════
@@ -35,16 +142,9 @@ async function restoreSpam(conn) {
 
   const data = loadSpamData();
   for (const [chatId, info] of Object.entries(data)) {
-    if (!info.active || !info.msgKey) continue;
+    if (!info.active || (!info.stickerB64 && !info.raw134)) continue;
     console.log('[Spam] Restoring for:', chatId, 'every', info.minutes, 'min');
-
-    global._spamIntervals[chatId] = setInterval(async () => {
-      try {
-        await conn.sendMessage(chatId, { sticker: { url: info.stickerUrl } });
-      } catch (e) {
-        console.error('[Spam interval]', e.message);
-      }
-    }, info.minutes * 60 * 1000);
+    startInterval(conn, chatId, info);
   }
 }
 
@@ -85,7 +185,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
   if (isNaN(minutes) || minutes < 1) {
     return m.reply(
       `📌 *استخدام أمر السبام:*\n\n` +
-      `رد على ملصق واكتب:\n` +
+      `رد على ملصق (عادي أو ملصق بصوت) واكتب:\n` +
       `\`${usedPrefix}${command} 30\` — كل 30 دقيقة\n` +
       `\`${usedPrefix}${command} 5\` — كل 5 دقايق\n\n` +
       `\`${usedPrefix}${command} stop\` — إيقاف`
@@ -98,62 +198,43 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
     return m.reply('❌ لازم ترد على الملصق اللي عايز تبعته');
   }
 
-  // حمل الملصق وارفعه عشان عندنا URL ثابت
-  let stickerBuffer;
-  try {
-    stickerBuffer = await quoted.download();
-    if (!stickerBuffer || stickerBuffer.length < 100) throw new Error('فشل تحميل الملصق');
-  } catch (e) {
-    return m.reply(`❌ مش قادر أحمل الملصق: ${e.message}`);
-  }
+  const raw134 = quoted.message?.__raw134 || quoted.msg?.__raw134 || null;
 
-  // وقف السبام القديم لو في
-  if (global._spamIntervals[m.chat]) {
-    clearInterval(global._spamIntervals[m.chat]);
+  let entry;
+  if (raw134) {
+    // ملصق بصوت: مانحتاجش نحمّل حاجة، البايتات الخام كافية
+    entry = { active: true, minutes, chatId: m.chat, raw134: raw134.toString('base64') };
+  } else {
+    // ملصق عادي: حمّله وارفعه كـ base64 عشان نقدر نبعته تاني ونحفظه
+    let stickerBuffer;
+    try {
+      stickerBuffer = await quoted.download();
+      if (!stickerBuffer || stickerBuffer.length < 100) throw new Error('فشل تحميل الملصق');
+    } catch (e) {
+      return m.reply(`❌ مش قادر أحمل الملصق: ${e.message}`);
+    }
+    entry = { active: true, minutes, chatId: m.chat, stickerB64: stickerBuffer.toString('base64') };
   }
 
   // بعت الملصق دلوقتي
-  await conn.sendMessage(m.chat, { sticker: stickerBuffer });
+  await sendSticker(conn, m.chat, entry);
 
-  // احفظ البيانات
+  // احفظ البيانات وابدأ الـ interval
   const data = loadSpamData();
-  data[m.chat] = {
-    active:  true,
-    minutes,
-    chatId:  m.chat,
-    // مش هنحفظ الـ buffer، هنبعت من الـ sticker اللي عندنا
-  };
+  data[m.chat] = entry;
   saveSpamData(data);
-
-  // ابدأ الـ interval
-  global._spamIntervals[m.chat] = setInterval(async () => {
-    try {
-      await conn.sendMessage(m.chat, { sticker: stickerBuffer });
-    } catch (e) {
-      console.error('[Spam]', e.message);
-      // لو فشل 3 مرات، وقف
-      const d = loadSpamData();
-      if (d[m.chat]) {
-        d[m.chat].errors = (d[m.chat].errors || 0) + 1;
-        if (d[m.chat].errors >= 3) {
-          clearInterval(global._spamIntervals[m.chat]);
-          delete global._spamIntervals[m.chat];
-          delete d[m.chat];
-        }
-        saveSpamData(d);
-      }
-    }
-  }, minutes * 60 * 1000);
+  startInterval(conn, m.chat, entry);
 
   await m.react('✅');
   await m.reply(
     `✅ *السبام شغال!*\n\n` +
+    `🎵 النوع: ${raw134 ? 'ملصق بصوت' : 'ملصق عادي'}\n` +
     `⏱ هيبعت الملصق كل *${minutes} دقيقة*\n\n` +
     `عشان توقفه: \`${usedPrefix}${command} stop\``
   );
 };
 
-handler.help    = ['سبام <دقايق>'];
-handler.tags    = ['owner'];
+handler.help = ['سبام <دقايق>'];
+handler.tags = ['owner'];
 handler.command = /^(سبام|spam)$/i;
 export default handler;
