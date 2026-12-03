@@ -1,9 +1,12 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import FormData from 'form-data';
+import { sendButtons, btn, getButtonId } from '../lib/buttons.js';
 
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36';
 const LIST_IMAGE = 'https://files.catbox.moe/i6q798.jpg';
+const FOOTER = '⛩️ SUKUNA BOT ⛩️';
+const BTN_PREFIX = 'spoti_pick_';
 
 // الموقع غيّر رابط الصفحة (ar4 → ar5)، فبنجرب أكتر من رابط
 const PAGE_CANDIDATES = [
@@ -11,7 +14,6 @@ const PAGE_CANDIDATES = [
   'https://spotidown.app/en7',
   'https://spotidown.app/',
 ];
-
 
 // إرسال نص عادي بدون اقتباس الرسالة (بيظهر على الواتس العادي والبيزنس)
 const send = (conn, message, text) => conn.sendMessage(message.chat, { text });
@@ -25,8 +27,11 @@ function sukunaStyle(title, lines = []) {
   return top + mid + bot;
 }
 
-const pendingSelections = new Map();
-const pendingTimeouts   = new Map();
+if (!global.spotiPendingSelections) global.spotiPendingSelections = new Map();
+if (!global.spotiPendingTimeouts) global.spotiPendingTimeouts = new Map();
+
+const pendingSelections = global.spotiPendingSelections;
+const pendingTimeouts   = global.spotiPendingTimeouts;
 
 const setPendingWithTimeout = (userId, tracks) => {
   const old = pendingTimeouts.get(userId);
@@ -39,6 +44,18 @@ const setPendingWithTimeout = (userId, tracks) => {
   pendingTimeouts.set(userId, t);
 };
 
+function makeListBtn(label, sections) {
+  if (typeof btn?.list === 'function') return btn.list(label, sections);
+  return { type: 'list', label, sections };
+}
+
+function makeQuickBtn(label, id) {
+  if (typeof btn?.quickReply === 'function') return btn.quickReply(label, id);
+  if (typeof btn?.reply === 'function') return btn.reply(label, id);
+  if (typeof btn?.button === 'function') return btn.button(label, id);
+  return { type: 'quick_reply', label, displayText: label, id };
+}
+
 // ═══ استخراج الـ CSRF من الصفحة ═══
 const extractToken = (html) => {
   if (!html) return { field: '', value: '' };
@@ -48,7 +65,6 @@ const extractToken = (html) => {
   const form  = $('input[name="url"]').first().closest('form');
   const scope = form.length ? form : $('body');
 
-  // 1) أي input مخفي جوه الفورم
   let field = '', value = '';
   scope.find('input').each((_, el) => {
     const type = ($(el).attr('type') || 'hidden').toLowerCase();
@@ -61,7 +77,6 @@ const extractToken = (html) => {
   });
   if (value) return { field, value };
 
-  // 2) توكن في meta tag
   const meta = $('meta[name="csrf-token"], meta[name="csrf"], meta[name="_token"]').first().attr('content');
   if (meta) return { field: '_token', value: meta };
 
@@ -92,10 +107,8 @@ const getSession = async () => {
       const raw = res.headers['set-cookie'];
       if (raw) cookies = (Array.isArray(raw) ? raw : [raw]).map(c => c.split(';')[0]).join('; ');
 
-      // لقينا توكن
       if (value) return { cookies, csrfFieldName: field, csrfToken: value, referer };
 
-      // الصفحة اتفتحت وفيها خانة الرابط بس مفيش توكن ← كمّل من غيره
       if (/name=["']url["']/i.test(html)) {
         const $ = cheerio.load(html);
         console.log('[spotidown] page ok but no token. form html:',
@@ -103,7 +116,6 @@ const getSession = async () => {
         return { cookies, csrfFieldName: '', csrfToken: '', referer };
       }
 
-      // حماية حقيقية (Cloudflare) مش كلمة captcha العادية
       const blocked = /just a moment|cf-chl|attention required/i.test(html);
       lastInfo = `${pageUrl} → HTTP ${res.status}, ${html.length} bytes${blocked ? ' (Cloudflare)' : ''}`;
       console.log('[spotidown] no form:', lastInfo, '|', html.slice(0, 200).replace(/\s+/g, ' '));
@@ -116,19 +128,48 @@ const getSession = async () => {
   throw new Error('NO_TOKEN: ' + lastInfo);
 };
 
-// ═══ قائمة النتائج كنص (بتظهر على الواتس العادي والبيزنس) ═══
-const sendTrackList = async (conn, message, tracks) => {
+// ═══ قائمة النتائج بأزرار + نص احتياطي ═══
+const sendTrackList = async (conn, message, userId, tracks) => {
   const list = tracks.map((t, i) =>
     `*${i + 1}.* ${t.name} — ${t.artist}${t.duration ? ` (${t.duration})` : ''}`
   ).join('\n');
 
-  await send(
-    conn,
-    message,
-    sukunaStyle('🎵 𝑺 𝑷 𝑶 𝑻 𝑰 𝑭 𝒀', [
-      `🔢 عدد النتائج : ${tracks.length} أغنية`
-    ]) + '\n\n' + list + '\n\n📌 للتحميل اكتب: *.سبوتي_dl <رقم>*\nمثال: .سبوتي_dl 1'
+  const headerText = sukunaStyle('🎵 𝑺 𝑷 𝑶 𝑻 𝑰 𝑭 𝒀', [
+    `🔢 عدد النتائج : ${tracks.length} أغنية`
+  ]) + '\n\n' + list + '\n\n📌 اختر من القائمة أو اكتب: *.سبوتي_dl <رقم>*\nمثال: .سبوتي_dl 1';
+
+  const sections = [{
+    title: '🎵 اختر الأغنية للتحميل',
+    rows: tracks.map((t, i) => ({
+      title: `${i + 1}. ${String(t.name || 'Unknown').slice(0, 40)}`,
+      description: `${String(t.artist || 'Unknown').slice(0, 40)}${t.duration ? ` • ${t.duration}` : ''}`,
+      id: `${BTN_PREFIX}${userId}_${i}`
+    }))
+  }];
+
+  const quickButtons = tracks.slice(0, 3).map((t, i) =>
+    makeQuickBtn(`🎵 ${i + 1}. ${String(t.name || 'أغنية').slice(0, 18)}`, `${BTN_PREFIX}${userId}_${i}`)
   );
+
+  if (typeof sendButtons === 'function') {
+    try {
+      await sendButtons(conn, message.chat, {
+        title: '🎵 Spotify Downloader',
+        text: headerText,
+        footer: FOOTER,
+        image: LIST_IMAGE,
+        buttons: [
+          makeListBtn('📋 قائمة الأغاني', sections),
+          ...quickButtons
+        ]
+      }, message);
+      return;
+    } catch (e) {
+      console.error('[spotidown] sendButtons list fallback:', e?.message || e);
+    }
+  }
+
+  await send(conn, message, headerText);
 };
 
 const downloadAndSend = async (conn, message, track) => {
@@ -161,7 +202,7 @@ const downloadAndSend = async (conn, message, track) => {
   } catch (e) {
     return send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [
       `فشل /action/track : ${e?.response?.status || e.message}`
-    ]), message);
+    ]));
   }
 
   const trackData = trackRes.data;
@@ -197,7 +238,7 @@ const downloadAndSend = async (conn, message, track) => {
   if (!downloadUrl) {
     return send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [
       'فشل استخراج رابط التحميل النهائي'
-    ]), message);
+    ]));
   }
 
   let mp3Res;
@@ -216,14 +257,14 @@ const downloadAndSend = async (conn, message, track) => {
   } catch (e) {
     return send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [
       'فشل تحميل الملف الصوتي'
-    ]), message);
+    ]));
   }
 
   const contentType = mp3Res.headers['content-type'] || '';
   if (!contentType.includes('audio') && !contentType.includes('octet')) {
     return send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [
       'الرابط لم يُرجع ملفاً صوتياً'
-    ]), message);
+    ]));
   }
 
   const mp3Buffer  = Buffer.from(mp3Res.data);
@@ -264,7 +305,7 @@ const handler = async (message, { conn, command, text }) => {
     if (!tracks || isNaN(index) || !tracks[index]) {
       return send(conn, message, sukunaStyle('⚠️ 𝑬 𝑿 𝑷 𝑰 𝑹 𝑬 𝑫', [
         'انتهت صلاحية القائمة أو الرقم خاطئ'
-      ]), message);
+      ]));
     }
     return downloadAndSend(conn, message, tracks[index]);
   }
@@ -276,7 +317,7 @@ const handler = async (message, { conn, command, text }) => {
       'أرسل رابط أو اسم أغنية',
       'مثال: .سبوتي https://open.spotify.com/track/...',
       'أو: .سبوتي اسم الأغنية'
-    ]), message);
+    ]));
   }
 
   const input = text.trim();
@@ -308,13 +349,12 @@ const handler = async (message, { conn, command, text }) => {
     } catch (e) {
       return send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [
         `فشل /action : ${e?.response?.status || e.message}`
-      ]), message);
+      ]));
     }
 
     const actionData = actionRes.data;
     const tracks = [];
 
-    // دمج الكوكيز اللي رجعت من /action مع كوكيز الصفحة
     let allCookies = cookies;
     const setCk = actionRes.headers['set-cookie'];
     if (setCk) {
@@ -361,7 +401,7 @@ const handler = async (message, { conn, command, text }) => {
     if (tracks.length === 0) {
       return send(conn, message, sukunaStyle('❌ 𝑵 𝑶 𝑻  𝑭 𝑶 𝑼 𝑵 𝑫', [
         'لم يتم العثور على نتائج'
-      ]), message);
+      ]));
     }
 
     if (tracks.length === 1) {
@@ -369,7 +409,7 @@ const handler = async (message, { conn, command, text }) => {
     }
 
     setPendingWithTimeout(userId, tracks);
-    await sendTrackList(conn, message, tracks);
+    await sendTrackList(conn, message, userId, tracks);
 
   } catch (err) {
     console.error('[spoti handler]', err);
@@ -380,8 +420,39 @@ const handler = async (message, { conn, command, text }) => {
       status === 403 ? 'تم حظر الطلب (403)'          :
       status === 404 ? 'الأغنية غير موجودة'          :
       err.message    || 'خطأ غير معروف';
-    await send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [msg]), message);
+    await send(conn, message, sukunaStyle('❌ 𝑬 𝑹 𝑹 𝑶 𝑹', [msg]));
   }
+};
+
+handler.before = async function (message, { conn }) {
+  const buttonId = typeof getButtonId === 'function' ? getButtonId(message) : '';
+  if (!buttonId || !buttonId.startsWith(BTN_PREFIX)) return false;
+
+  const rest = buttonId.slice(BTN_PREFIX.length);
+  const lastUnderscore = rest.lastIndexOf('_');
+  if (lastUnderscore === -1) return false;
+
+  const ownerUserId = rest.slice(0, lastUnderscore);
+  const idx = parseInt(rest.slice(lastUnderscore + 1), 10);
+  const currentUserId = message.sender || message.key?.participant || message.key?.remoteJid;
+
+  if (ownerUserId && currentUserId && ownerUserId !== currentUserId) {
+    await send(conn, message, sukunaStyle('⚠️ 𝑵 𝑶 𝑻  𝒀 𝑶 𝑼 𝑹 𝑺', [
+      'هذه القائمة خاصة بصاحب الطلب فقط'
+    ]));
+    return true;
+  }
+
+  const tracks = pendingSelections.get(ownerUserId);
+  if (!tracks || isNaN(idx) || !tracks[idx]) {
+    await send(conn, message, sukunaStyle('⚠️ 𝑬 𝑿 𝑷 𝑰 𝑹 𝑬 𝑫', [
+      'انتهت صلاحية القائمة أو الرقم خاطئ'
+    ]));
+    return true;
+  }
+
+  await downloadAndSend(conn, message, tracks[idx]);
+  return true;
 };
 
 handler.command = /^(سبوتي|سبوتي_dl)$/i;
