@@ -7,7 +7,7 @@ import { writeFileSync, readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 
 const SPAM_FILE  = join(process.cwd(), 'spam_data.json');
-const OWNER      = process.env.OWNER_NUMBER || '201016855501';
+const OWNER      = process.env.OWNER_NUMBER || '201036547166';
 
 if (!global._spamIntervals) global._spamIntervals = {};
 if (!global._spamReady)     global._spamReady     = false;
