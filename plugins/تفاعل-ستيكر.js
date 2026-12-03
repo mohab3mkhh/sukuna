@@ -1,39 +1,46 @@
 // plugins/تفاعل-ستيكر.js
 // ⛩️ SUKUNA STICKER REACT
-// كل شخص يضيف لحد 3 ستيكرات، وبعدها كل ما يبعت رسالة البوت يرد عليه بواحد منهم (عشوائي).
-//   .تفاعل_ستيكر اضف        (ريبلاي على ستيكر)  → يضيف الستيكر لقائمتك
-//   .تفاعل_ستيكر قائمة      → يعرض ستيكراتك
-//   .تفاعل_ستيكر حذف 2      → يحذف الستيكر رقم 2
-//   .تفاعل_ستيكر مسح        → يمسح كل ستيكراتك
-//   .تفاعل_ستيكر ايقاف / تشغيل → يوقف/يشغل التفاعل معاك
+// كل شخص يضيف لحد 3 ستيكرات، وكل ما يبعت رسالة البوت يتفاعل عليها بواحد منهم
+// (الستيكر بيظهر ملتصق تحت رسالته زي التفاعل — messageAssociation).
+//   .تفاعل_ستيكر اضف        (ريبلاي على ستيكر)
+//   .تفاعل_ستيكر قائمة
+//   .تفاعل_ستيكر حذف 2
+//   .تفاعل_ستيكر مسح
+//   .تفاعل_ستيكر ايقاف / تشغيل
 
-import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 
 const MAX_STICKERS = 3
-const COOLDOWN_MS = 4000
-const FILE = path.join(process.cwd(), 'stickerreact.json')
+const COOLDOWN_MS = 3000
+const DB_DIR = './data'
+const DB_FILE = path.join(DB_DIR, 'sticker-reactions.json')
 
 const num = (j) => String(j || '').split('@')[0].split(':')[0]
 const idsOf = (m) => [...new Set([m.sender, m.key?.participant, m.key?.participantAlt, m.key?.participantPn]
     .filter(Boolean).map(num))]
 
 /* ---------- التخزين (قاعدة بيانات البوت لو موجودة، وإلا ملف JSON) ---------- */
-function loadFile() {
-    try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return { users: {}, alias: {} } }
-}
 function store() {
     if (global.db?.data) {
         global.db.data.stickerReact ||= { users: {}, alias: {} }
         return global.db.data.stickerReact
     }
-    if (!global.__stickerReact) global.__stickerReact = loadFile()
+    if (!global.__stickerReact) {
+        try {
+            global.__stickerReact = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : { users: {}, alias: {} }
+        } catch { global.__stickerReact = { users: {}, alias: {} } }
+        global.__stickerReact.users ||= {}
+        global.__stickerReact.alias ||= {}
+    }
     return global.__stickerReact
 }
 function save() {
     if (global.db?.data) return // بتتحفظ مع قاعدة بيانات البوت
-    try { fs.writeFileSync(FILE, JSON.stringify(global.__stickerReact)) } catch (e) { console.error('[تفاعل_ستيكر] حفظ:', e.message) }
+    try {
+        fs.mkdirSync(DB_DIR, { recursive: true })
+        fs.writeFileSync(DB_FILE, JSON.stringify(global.__stickerReact, null, 2))
+    } catch (e) { console.error('[تفاعل_ستيكر] حفظ:', e.message) }
 }
 
 function findUser(ids) {
@@ -43,6 +50,71 @@ function findUser(ids) {
         if (s.users[key]) return { key, user: s.users[key] }
     }
     return null
+}
+
+/* ---------- استخراج بيانات الستيكر من الرسالة المقتبسة ---------- */
+function findSticker(obj, depth = 0, seen = new Set()) {
+    if (!obj || typeof obj !== 'object' || depth > 7) return null
+    if (Buffer.isBuffer(obj) || ArrayBuffer.isView(obj)) return null
+    if (seen.has(obj)) return null
+    seen.add(obj)
+
+    if (obj.stickerMessage) return obj.stickerMessage
+    if (obj.mtype === 'stickerMessage' && obj.msg) return obj.msg
+    if (obj.mimetype === 'image/webp' && obj.fileSha256 && obj.mediaKey) return obj
+
+    for (const key of Object.keys(obj)) {
+        if (['key', 'chat', 'sender', 'sock', 'conn'].includes(key)) continue
+        const r = findSticker(obj[key], depth + 1, seen)
+        if (r) return r
+    }
+    return null
+}
+
+function stickerFromQuoted(m) {
+    const q = m.quoted
+    if (!q) return null
+    const cands = [m.msg?.contextInfo?.quotedMessage, q.fakeObj?.message, q.message, q.msg, q].filter(Boolean)
+    for (const c of cands) {
+        const s = findSticker(c)
+        if (s) return s
+    }
+    return null
+}
+
+const b64 = (v) => {
+    if (!v) return v
+    if (typeof v === 'string') return v
+    if (Buffer.isBuffer(v) || v instanceof Uint8Array) return Buffer.from(v).toString('base64')
+    return v
+}
+const toNum = (v) => (v === undefined || v === null) ? undefined : Number(v.toString?.() ?? v)
+
+function prepare(st) {
+    return {
+        url: st.url,
+        directPath: st.directPath,
+        fileSha256: b64(st.fileSha256),
+        fileEncSha256: b64(st.fileEncSha256),
+        mediaKey: b64(st.mediaKey),
+        mimetype: st.mimetype || 'image/webp',
+        height: st.height || 512,
+        width: st.width || 512,
+        fileLength: toNum(st.fileLength),
+        mediaKeyTimestamp: toNum(st.mediaKeyTimestamp),
+        firstFrameLength: st.firstFrameLength,
+        firstFrameSidecar: b64(st.firstFrameSidecar),
+        isAnimated: !!st.isAnimated
+    }
+}
+
+// نرجّع الحقول الثنائية Buffer قبل الإرسال
+function toMessage(saved) {
+    const o = { ...saved, contextInfo: {}, stickerSentTs: Date.now(), isAvatar: false, isAiSticker: false, isLottie: false }
+    for (const k of ['fileSha256', 'fileEncSha256', 'mediaKey', 'firstFrameSidecar']) {
+        if (typeof o[k] === 'string') o[k] = Buffer.from(o[k], 'base64')
+    }
+    return o
 }
 
 /* ---------- الأمر ---------- */
@@ -61,32 +133,30 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
             `${usedPrefix + command} حذف <رقم>\n` +
             `${usedPrefix + command} مسح\n` +
             `${usedPrefix + command} ايقاف | تشغيل\n\n` +
-            `بعد ما تضيف ستيكر، كل ما تبعت رسالة البوت هيرد عليك بواحد من ستيكراتك (أقصى ${MAX_STICKERS}).`
+            `بعد ما تضيف ستيكر، كل رسالة تبعتها البوت هيتفاعل عليها بواحد من ستيكراتك (أقصى ${MAX_STICKERS}).`
         )
     }
 
     /* ===== اضف ===== */
     if (['اضف', 'أضف', 'اضافة', 'add'].includes(sub)) {
-        const q = m.quoted
-        const mime = q?.mimetype || ''
-        if (!q || !(mime === 'image/webp' || q.mediaType === 'sticker' || q.mtype === 'stickerMessage')) {
-            return m.reply('⚠️ ريبلاي على ستيكر واكتب الأمر!')
-        }
+        if (!m.quoted) return m.reply('❌ اعمل رد على الستيكر واكتب الأمر.')
 
-        const buf = await q.download()
-        if (!buf || buf.length < 100) return m.reply('❌ تعذر تحميل الستيكر')
-        const hash = crypto.createHash('sha1').update(buf).digest('hex')
+        const sticker = stickerFromQuoted(m)
+        if (!sticker) return m.reply('❌ الرسالة المحددة ليست ستيكر.')
+
+        const prepared = prepare(sticker)
+        if (!prepared.url || !prepared.mediaKey) return m.reply('❌ تعذر استخراج بيانات الستيكر.')
 
         const rec = found?.user || (s.users[primary] = { enabled: true, stickers: [], createdAt: Date.now() })
         const key = found?.key || primary
         for (const id of ids) if (id !== key) s.alias[id] = key
 
-        if (rec.stickers.some(x => x.h === hash)) return m.reply('ℹ️ الستيكر ده مضاف عندك قبل كده')
+        if (rec.stickers.some(x => x.fileSha256 === prepared.fileSha256)) return m.reply('ℹ️ الستيكر ده مضاف عندك قبل كده')
         if (rec.stickers.length >= MAX_STICKERS) {
             return m.reply(`❌ وصلت للحد الأقصى (${MAX_STICKERS}/${MAX_STICKERS})\nاحذف واحد الأول: ${usedPrefix + command} حذف <رقم>`)
         }
 
-        rec.stickers.push({ h: hash, b64: buf.toString('base64') })
+        rec.stickers.push(prepared)
         save()
 
         const idType = String(m.sender).endsWith('@lid') ? 'LID' : 'رقم'
@@ -100,7 +170,6 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
         )
     }
 
-    /* باقي الأوامر محتاجة المستخدم يكون عنده ستيكرات */
     if (!found) return m.reply(`ℹ️ معندكش ستيكرات مضافة.\nاستخدم: ${usedPrefix + command} اضف (ريبلاي على ستيكر)`)
     const rec = found.user
 
@@ -108,7 +177,7 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
     if (['قائمة', 'القائمة', 'list'].includes(sub)) {
         await m.reply(`🎭 *ستيكراتك (${rec.stickers.length}/${MAX_STICKERS})* — ${rec.enabled ? '✅ مفعّل' : '⏸️ موقوف'}\nبالترتيب 1 → ${rec.stickers.length}:`)
         for (const st of rec.stickers) {
-            await conn.sendMessage(m.chat, { sticker: Buffer.from(st.b64, 'base64') }, { quoted: m })
+            await conn.relayMessage(m.chat, { stickerMessage: toMessage(st) }, {})
         }
         return
     }
@@ -126,23 +195,25 @@ const handler = async (m, { conn, text, usedPrefix, command }) => {
     if (['مسح', 'مسح_الكل', 'clear'].includes(sub)) {
         rec.stickers = []
         save()
-        return m.reply('✅ تم مسح كل ستيكراتك')
+        return m.reply('✅ تم مسح كل ستيكراتك وإيقاف التفاعل')
     }
 
-    /* ===== ايقاف / تشغيل ===== */
     if (['ايقاف', 'إيقاف', 'off'].includes(sub)) { rec.enabled = false; save(); return m.reply('⏸️ تم إيقاف التفاعل معاك') }
     if (['تشغيل', 'تفعيل', 'on'].includes(sub)) { rec.enabled = true; save(); return m.reply('✅ تم تشغيل التفاعل معاك') }
 
     return m.reply(`❌ أمر غير معروف. اكتب ${usedPrefix + command} للمساعدة`)
 }
 
-/* ---------- التفاعل التلقائي ---------- */
+/* ---------- التفاعل التلقائي (ستيكر ملتصق برسالتك) ---------- */
 const lastReact = new Map()
 
-handler.before = async (m, { conn }) => {
+handler.before = async function (m, { conn }) {
     try {
-        if (!m || m.fromMe || m.isBaileys || !m.text) return false
-        if (/^[.!#\/]/.test(m.text.trim())) return false // مش بنرد على الأوامر
+        if (!m || !m.sender || m.fromMe || m.isBaileys || m.key?.fromMe) return false
+
+        const body = String(m.text || m.body || m.message?.conversation || m.message?.extendedTextMessage?.text || '').trim()
+        if (!body) return false
+        if (/^[.!#\/]/.test(body)) return false // مش بنتفاعل مع الأوامر
 
         const found = findUser(idsOf(m))
         if (!found || !found.user.enabled || !found.user.stickers.length) return false
@@ -152,7 +223,13 @@ handler.before = async (m, { conn }) => {
         lastReact.set(found.key, now)
 
         const pick = found.user.stickers[Math.floor(Math.random() * found.user.stickers.length)]
-        await conn.sendMessage(m.chat, { sticker: Buffer.from(pick.b64, 'base64') }, { quoted: m })
+
+        await conn.relayMessage(m.chat, {
+            messageContextInfo: {
+                messageAssociation: { associationType: 11, parentMessageKey: m.key }
+            },
+            stickerMessage: toMessage(pick)
+        }, {})
     } catch (e) {
         console.error('[تفاعل_ستيكر:before]', e?.message)
     }
