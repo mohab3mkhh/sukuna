@@ -4,7 +4,6 @@ import { sendButtons, btn, getButtonId } from '../lib/buttons.js';
 
 const gameDuration = 60000;
 const poin = 2000;
-const game = '.روبلوكس';
 const botname = 'Roblox';
 const FOOTER = '⛩️ SUKUNA BOT ⛩️';
 const poster = 'https://qu.ax/qlqve.jpg';
@@ -54,6 +53,13 @@ const robloxQuestions = [
 ];
 
 const normAnswer = s => String(s || '').trim().toLowerCase();
+
+function makeBtn(label, id) {
+  if (typeof btn?.quickReply === 'function') return btn.quickReply(label, id);
+  if (typeof btn?.reply === 'function') return btn.reply(label, id);
+  if (typeof btn?.button === 'function') return btn.button(label, id);
+  return { type: 'quick_reply', label, displayText: label, id };
+}
 
 function clearGame(conn, id) {
   const g = conn.robloxGame?.[id];
@@ -119,14 +125,14 @@ async function sendGameCard(conn, chatId, m, { text, image, buttons }) {
 
 function buildReplayButtons() {
   return [
-    btn.quickReply('↬⌯الـمــ↪️ـزيـد‹◝', 'rbx_replay')
+    makeBtn('↬⌯الـمــ↪️ـزيـد‹◝', 'rbx_replay')
   ];
 }
 
 function buildChoiceButtons(options) {
   return [
-    ...options.map((opt, idx) => btn.quickReply(`✦┇${opt}┇✦`, `rbx_ans_${idx}`)),
-    btn.quickReply('◞انـسـحـاب🏃‍♂️◜', 'rbx_surrender')
+    ...options.map((opt, idx) => makeBtn(`✦┇${opt}┇✦`, `rbx_ans_${idx}`)),
+    makeBtn('◞انـسـحـاب🏃‍♂️◜', 'rbx_surrender')
   ];
 }
 
@@ -161,7 +167,12 @@ async function processGuess(m, conn, rawInput, fromButton = false) {
     return true;
   }
 
-  if (normAnswer(input) === normAnswer(targetName)) {
+  const numIdx = parseInt(input, 10) - 1;
+  const resolvedInput = (!fromButton && !isNaN(numIdx) && currentGame.options?.[numIdx])
+    ? currentGame.options[numIdx]
+    : input;
+
+  if (normAnswer(resolvedInput) === normAnswer(targetName)) {
     try { await m.react('✅'); } catch {}
     try {
       if (global.db?.data?.users?.[m.sender]) {
@@ -221,13 +232,16 @@ async function startNewGame(m, conn) {
     timer
   };
 
+  const choicesText = options.map((o, i) => `${i + 1} - ${o}`).join('\n');
   const message = `
 > ‹◝ احـزر قـدرة روبـلـوكـس↬
+
+${choicesText}
 
 *┐┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈┌*
 > *↬⌯وقـت الاجـابـة: ${(gameDuration / 1000).toFixed(2)} ثـواني*
 > *↬⌯الـجـائـزة: ${poin} نـقـاط*
-> *انسـحـب؟ اضـغـط ◞انـسـحـاب◜*
+> *انسـحـب؟ اكتب انسحب أو اضـغـط ◞انـسـحـاب◜*
 *┘┈─๋︩︪──๋︩︪─═⊐‹⚡›⊏═─๋︩︪──๋︩︪─┈└*
 `.trim();
 
