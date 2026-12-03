@@ -12,7 +12,7 @@ import fs from 'fs'
 import path from 'path'
 
 const MAX_STICKERS = 3        // الحد العادي لأي حد
-const OWNER_MAX_STICKERS = 10 // الحد لصاحب البوت بس
+const OWNER_MAX_STICKERS = 20 // الحد لصاحب البوت بس
 const OWNER_NUMBER = '201036547166'
 const COOLDOWN_MS = 5000
 const DB_DIR = './data'
