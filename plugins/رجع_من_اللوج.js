@@ -16,6 +16,21 @@ const isOpen = (c) => c?.ws?.readyState === 1 || c?.ws?.isOpen === true || c?.ws
 const cut = (s, n = 25) => Array.from(s).slice(0, n).join('')
 const fmtTime = (t) => new Date(t).toLocaleTimeString('en-GB', { timeZone: 'Africa/Cairo', hour12: false })
 
+async function setName(conn, name) {
+  if (typeof conn.updateProfileName !== 'function') throw new Error('updateProfileName غير متاح')
+  await conn.updateProfileName(name)
+  // الاسم اللي بيظهر للناس بيطلع من creds.me.name عن طريق الـ presence، فلازم نحدّثه ونبعت presence
+  try {
+    const creds = conn.authState?.creds
+    if (creds?.me) {
+      creds.me.name = name
+      conn.ev?.emit?.('creds.update', { me: creds.me })
+    }
+    if (conn.user) conn.user.name = name
+    await conn.sendPresenceUpdate?.('available')
+  } catch (e) { console.error('[setName] presence:', e?.message) }
+}
+
 function subBots() {
   const main = numOf(global.conn), seen = new Set()
   return (global.conns || []).filter((c) => {
@@ -74,7 +89,7 @@ const handler = async (m, { conn, text, usedPrefix, command, isROwner }) => {
     const c = subs.find((x) => numOf(x) === one[1])
     const pick = (map.get(one[1]) || [])[parseInt(one[2]) - 1]
     if (!c || !pick) return m.reply('❌ رقم البوت أو رقم الاسم غلط. شوف القايمة بـ ' + usedPrefix + 'اسماء_من_اللوج')
-    await c.updateProfileName(cut(pick.name))
+    await setName(c, cut(pick.name))
     return m.reply(`✅ +${one[1]} ← ${pick.name}`)
   }
 
@@ -89,7 +104,7 @@ const handler = async (m, { conn, text, usedPrefix, command, isROwner }) => {
     const n = numOf(c), first = (map.get(n) || [])[0]
     if (!first) { missing.push('+' + n); continue }
     if (first.name === (c.user?.name || '').trim()) { same.push('+' + n); continue }
-    try { await c.updateProfileName(cut(first.name)); done.push(`+${n} ← ${first.name}`) } catch (e) { missing.push(`+${n} (فشل: ${e?.message})`) }
+    try { await setName(c, cut(first.name)); done.push(`+${n} ← ${first.name}`) } catch (e) { missing.push(`+${n} (فشل: ${e?.message})`) }
     await sleep(1500)
   }
   let msg = `✅ اترجّع: ${done.length}` + (done.length ? '\n' + done.join('\n') : '')
