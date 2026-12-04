@@ -9,6 +9,8 @@ import fetch from 'node-fetch'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import http from 'http'
+import https from 'https'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { generateWAMessageContent } from '@whiskeysockets/baileys'
@@ -38,9 +40,11 @@ async function getFfmpegBin() {
 async function fixVideoFile(inPath) {
     const bin = await getFfmpegBin()
     if (!bin) return { path: inPath, fixed: false }
+    let remuxTimeout = 120000
+    try { remuxTimeout = Math.max(120000, Math.ceil(fs.statSync(inPath).size / (15 * 1048576)) * 1000) } catch {}
     const out = inPath.replace(/\.mp4$/i, '') + '_fx.mp4'
     try {
-        await execFileP(bin, ['-y', '-v', 'error', '-i', inPath, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', out], { timeout: 120000 })
+        await execFileP(bin, ['-y', '-v', 'error', '-i', inPath, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', out], { timeout: remuxTimeout })
         if (fs.statSync(out).size < 1000) throw new Error('الناتج فاضي')
         return { path: out, fixed: true }
     } catch (e) {
@@ -172,7 +176,7 @@ async function getDownloadKey(videoId) {
     return r.data.key
 }
 
-async function convertVideo(videoId, options) {
+async function convertVideoOnce(videoId, options) {
     const key = await getDownloadKey(videoId)
     await new Promise(r => setTimeout(r, 1500))
 
@@ -195,7 +199,7 @@ async function convertVideo(videoId, options) {
             'accept': '*/*',
             'key': key
         },
-        timeout: 120000,
+        timeout: 300000,
         validateStatus: () => true
     })
 
@@ -204,31 +208,118 @@ async function convertVideo(videoId, options) {
     throw new Error('فشل التحويل: ' + r.status)
 }
 
-async function downloadBuffer(url, retries = 3) {
-    for (let i = 0; i < retries; i++) {
-        try {
-            const r = await axios.get(url, {
-                headers: {
-                    'User-Agent': UA,
-                    'Referer': 'https://cnv.cx/',
-                    'Origin': 'https://cnv.cx'
-                },
-                timeout: 600000,
-                responseType: 'arraybuffer',
-                maxRedirects: 5,
-                maxContentLength: Infinity,
-                maxBodyLength: Infinity,
-                validateStatus: () => true
-            })
-            if (r.status === 200 && r.data?.length > 10000) {
-                return Buffer.from(r.data)
-            }
-        } catch (e) {
-            console.log(`[DL] Attempt ${i + 1} failed: ${e.message}`)
+// بيحاول 3 مرات (ساعات المحوّل بيفشل أو بيتأخر مع الفيديوهات الكبيرة)
+async function convertVideo(videoId, options) {
+    let lastErr
+    for (let i = 0; i < 3; i++) {
+        try { return await convertVideoOnce(videoId, options) } catch (e) {
+            lastErr = e
+            console.log(`[convert] محاولة ${i + 1} فشلت: ${e.message}`)
+            if (/private|unavailable|not available|copyright/i.test(e.message)) break
+            await new Promise(r => setTimeout(r, 3000))
         }
-        if (i < retries - 1) await new Promise(r => setTimeout(r, 2000))
     }
-    throw new Error('الملف فاضي بعد 3 محاولات')
+    throw lastErr
+}
+
+/* ---------- تحميل بالستريم على الديسك + نسبة مئوية + استئناف ----------
+   مفيش buffer في الذاكرة (الفيديوهات الكبيرة كانت بتفشل/بتقعد كتير). لو الاتصال وقع أو وقف
+   بيكمّل من نفس المكان (Range) بدل ما يبدأ من الأول. */
+const MAX_BYTES = 1.8 * 1024 * 1024 * 1024   // أقصى حجم مسموح (1.8GB)
+const STALL_MS = 45000                       // لو مفيش بيانات 45 ثانية → نعيد الاتصال
+const DOC_THRESHOLD = 100 * 1024 * 1024      // أكبر من كده يتبعت كملف (document)
+
+function openStream(url, startAt, redirects = 0) {
+    return new Promise((resolve, reject) => {
+        const lib = url.startsWith('https') ? https : http
+        const headers = { 'User-Agent': UA, 'Referer': 'https://cnv.cx/', 'Origin': 'https://cnv.cx' }
+        if (startAt > 0) headers.Range = `bytes=${startAt}-`
+        const req = lib.get(url, { headers }, (res) => {
+            if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+                res.resume()
+                if (redirects >= 5) return reject(new Error('redirects كتير'))
+                return resolve(openStream(new URL(res.headers.location, url).toString(), startAt, redirects + 1))
+            }
+            if (res.statusCode !== 200 && res.statusCode !== 206) {
+                res.resume()
+                return reject(new Error('HTTP ' + res.statusCode))
+            }
+            resolve({ res, req })
+        })
+        req.on('error', reject)
+        req.setTimeout(30000, () => req.destroy(new Error('timeout في الاتصال')))
+    })
+}
+
+async function downloadToFile(url, outFile, onProgress, retries = 6) {
+    let done = 0, total = 0, lastErr
+    fs.writeFileSync(outFile, '')
+    const t0 = Date.now()
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+            const { res, req } = await openStream(url, done)
+            if (res.statusCode === 200 && done > 0) { done = 0; fs.writeFileSync(outFile, '') }   // السيرفر مش بيدعم Range
+            const len = parseInt(res.headers['content-length'] || '0', 10)
+            const cr = /\/(\d+)$/.exec(res.headers['content-range'] || '')
+            if (cr) total = parseInt(cr[1], 10)
+            else if (len) total = done + len
+            if (total > MAX_BYTES) { req.destroy(); throw Object.assign(new Error(`الملف كبير جداً (${formatSize(total)}) — الحد ${formatSize(MAX_BYTES)}`), { fatal: true }) }
+
+            await new Promise((resolve, reject) => {
+                const ws = fs.createWriteStream(outFile, { flags: 'a' })
+                let stall = setTimeout(() => req.destroy(new Error('التحميل وقف')), STALL_MS)
+                res.on('data', (chunk) => {
+                    done += chunk.length
+                    clearTimeout(stall)
+                    stall = setTimeout(() => req.destroy(new Error('التحميل وقف')), STALL_MS)
+                    try { onProgress?.({ done, total, speed: done / Math.max(1, (Date.now() - t0) / 1000) }) } catch {}
+                })
+                res.on('error', (e) => { clearTimeout(stall); ws.destroy(); reject(e) })
+                res.on('aborted', () => { clearTimeout(stall); ws.destroy(); reject(new Error('الاتصال اتقطع')) })
+                res.pipe(ws)
+                ws.on('finish', () => { clearTimeout(stall); resolve() })
+                ws.on('error', (e) => { clearTimeout(stall); reject(e) })
+            })
+            if (total && done < total) throw new Error('الاتصال اتقطع')
+            if (done < 10000) throw new Error('الملف فاضي')
+            return done
+        } catch (e) {
+            if (e.fatal) throw e
+            lastErr = e
+            console.log(`[DL] محاولة ${attempt + 1} فشلت عند ${formatSize(done)}: ${e.message}`)
+            // لو الملف اتحمّل بالكامل رغم الخطأ
+            try { done = fs.statSync(outFile).size } catch {}
+            if (total && done >= total) return done
+            await new Promise(r => setTimeout(r, 2000))
+        }
+    }
+    throw new Error('فشل التحميل بعد عدة محاولات: ' + (lastErr?.message || ''))
+}
+
+// شريط تقدم نصي
+function progressBar(pct, width = 12) {
+    const f = Math.max(0, Math.min(width, Math.round((pct / 100) * width)))
+    return '▰'.repeat(f) + '▱'.repeat(width - f)
+}
+function fmtEta(sec) {
+    if (!isFinite(sec) || sec < 0) return '—'
+    sec = Math.round(sec)
+    return sec >= 60 ? `${Math.floor(sec / 60)}د ${sec % 60}ث` : `${sec}ث`
+}
+
+// بيعدّل رسالة الحالة (مع throttle عشان واتساب مايحظرش التعديلات السريعة)
+function makeEditor(conn, chat, key) {
+    let last = 0, lastText = '', busy = false
+    return async function edit(text, force = false) {
+        const now = Date.now()
+        if (!force && (busy || now - last < 3000)) return
+        if (text === lastText) return
+        busy = true
+        try {
+            await conn.sendMessage(chat, { text, edit: key })
+            last = Date.now(); lastText = text
+        } catch (e) { /* تجاهل أخطاء التعديل */ } finally { busy = false }
+    }
 }
 
 async function getThumbBuffer(url, fallback) {
@@ -351,7 +442,7 @@ async function showQualityMenu(conn, m, videoId, title, author) {
     }, m)
 }
 
-// ✅ معالج التحميل بعد اختيار الجودة
+// ✅ معالج التحميل بعد اختيار الجودة (مع واجهة تقدم بالنسبة المئوية)
 async function handleQualitySelect(m, conn, data) {
     const isVideo = data.type === 'video'
     const quality = isVideo
@@ -362,9 +453,21 @@ async function handleQualitySelect(m, conn, data) {
 
     const emoji = quality.emoji
     const label = quality.label
+    const title = (data.title || '').slice(0, 60)
+    const ext = isVideo ? 'mp4' : 'mp3'
+    const outFile = path.join(TMP, `cnv_${Date.now()}_${genId()}.${ext}`)
+    let fixedPath = null
 
     await conn.sendMessage(m.chat, { react: { text: '⏳', key: m.key } })
     const statusMsg = await m.reply(`⏳ *جاري تحضير ${emoji} ${label}...*`)
+    const edit = makeEditor(conn, m.chat, statusMsg.key)
+    const head = `🎬 *${title}*\n${emoji} ${label}\n\n`
+
+    // مؤقت أثناء التحويل عشان الرسالة متبانش واقفة
+    const tConv = Date.now()
+    const ticker = setInterval(() => {
+        edit(`${head}⚙️ *جاري تجهيز الملف على السيرفر...*\n⏱️ ${Math.round((Date.now() - tConv) / 1000)} ثانية\n(الفيديوهات الكبيرة بتاخد وقت أطول)`)
+    }, 4000)
 
     try {
         const options = isVideo
@@ -372,61 +475,61 @@ async function handleQualitySelect(m, conn, data) {
             : { format: 'mp3', audioBitrate: quality.value, videoQuality: '720' }
 
         const result = await convertVideo(data.videoId, options)
+        clearInterval(ticker)
 
-        await conn.sendMessage(m.chat, {
-            text: `⬇️ *جاري تحميل ${emoji} ${label}...*`,
-            edit: statusMsg.key
+        await edit(`${head}⬇️ *بدأ التحميل...*\n${progressBar(0)} 0%`, true)
+
+        const size = await downloadToFile(result.url, outFile, ({ done, total, speed }) => {
+            if (total) {
+                const pct = Math.min(100, (done / total) * 100)
+                const eta = (total - done) / Math.max(speed, 1)
+                edit(`${head}⬇️ *جاري التحميل...*\n${progressBar(pct)} *${pct.toFixed(0)}%*\n📦 ${formatSize(done)} / ${formatSize(total)}\n🚀 ${formatSize(speed)}/ث • ⏳ ${fmtEta(eta)}`)
+            } else {
+                edit(`${head}⬇️ *جاري التحميل...*\n📦 ${formatSize(done)}\n🚀 ${formatSize(speed)}/ث`)
+            }
         })
+        const sizeStr = formatSize(size)
 
-        const buffer = await downloadBuffer(result.url)
-
-        if (!buffer || buffer.length < 10000) {
-            throw new Error('الملف صغير جداً')
+        let sendPath = outFile
+        if (isVideo) {
+            await edit(`${head}🔧 *جاري تجهيز الفيديو...*\n${progressBar(100)} 100%\n📦 ${sizeStr}`, true)
+            const fx = await fixVideoFile(outFile)
+            sendPath = fx.path
+            if (fx.fixed) fixedPath = fx.path
         }
 
-        const sizeStr = formatSize(buffer.length)
+        await edit(`${head}📤 *جاري الرفع على واتساب...*\n📦 ${sizeStr}${size > DOC_THRESHOLD ? '\n(ملف كبير — هيتبعت كملف)' : ''}`, true)
 
-        try { await conn.sendMessage(m.chat, { delete: statusMsg.key }) } catch {}
+        const caption = `🎬 *${data.title.slice(0, 80)}*\n\n${emoji} *الجودة:* ${label}\n📦 *الحجم:* ${sizeStr}`
+        const fileName = result.filename || `${data.title}.${ext}`
 
         if (isVideo) {
-            const outFile = path.join(TMP, `cnv_${Date.now()}.mp4`)
-            fs.writeFileSync(outFile, buffer)
-            // ✅ إصلاح الفيديو: المدة 0 / التقديم / الحفظ (remux بدون إعادة ترميز)
-            const fx = await fixVideoFile(outFile)
-            try {
-                await conn.sendMessage(m.chat, {
-                    video: { url: fx.path },
-                    mimetype: 'video/mp4',
-                    fileName: result.filename || `${data.title}.mp4`,
-                    caption: `🎬 *${data.title.slice(0, 80)}*\n\n${emoji} *الجودة:* ${label}\n📦 *الحجم:* ${sizeStr}`
-                }, { quoted: m })
-                await conn.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
-            } finally {
-                setTimeout(() => {
-                    try { fs.unlinkSync(outFile) } catch {}
-                    if (fx.fixed) { try { fs.unlinkSync(fx.path) } catch {} }
-                }, 180000)
-            }
+            const asDoc = size > DOC_THRESHOLD
+            await conn.sendMessage(m.chat, asDoc
+                ? { document: { url: sendPath }, mimetype: 'video/mp4', fileName, caption }
+                : { video: { url: sendPath }, mimetype: 'video/mp4', fileName, caption },
+                { quoted: m })
         } else {
-            const outFile = path.join(TMP, `cnv_${Date.now()}.mp3`)
-            fs.writeFileSync(outFile, buffer)
-            try {
-                await conn.sendMessage(m.chat, {
-                    audio: { url: outFile },
-                    mimetype: 'audio/mpeg',
-                    fileName: result.filename || `${data.title}.mp3`,
-                    ptt: false
-                }, { quoted: m })
-                await conn.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
-            } finally {
-                setTimeout(() => { try { fs.unlinkSync(outFile) } catch {} }, 180000)
-            }
+            await conn.sendMessage(m.chat, {
+                audio: { url: sendPath },
+                mimetype: 'audio/mpeg',
+                fileName,
+                ptt: false
+            }, { quoted: m })
         }
+
+        await edit(`${head}✅ *تم التحميل والإرسال*\n${progressBar(100)} 100%\n📦 ${sizeStr}`, true)
+        await conn.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+        setTimeout(() => { try { conn.sendMessage(m.chat, { delete: statusMsg.key }) } catch {} }, 8000)
     } catch (e) {
+        clearInterval(ticker)
         console.error('[yt dl]', e.message)
-        try { await conn.sendMessage(m.chat, { delete: statusMsg.key }) } catch {}
+        await edit(`${head}❌ *فشل التحميل*\n${e.message}\n\n💡 جرب جودة أقل`, true)
         await conn.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
-        m.reply(`❌ فشل التحميل\n\n${e.message}\n\n💡 جرب جودة أقل`)
+    } finally {
+        clearInterval(ticker)
+        try { fs.unlinkSync(outFile) } catch {}
+        if (fixedPath) { try { fs.unlinkSync(fixedPath) } catch {} }
     }
 }
 
