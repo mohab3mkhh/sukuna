@@ -53,6 +53,16 @@ function findOldName(conn) {
 async function setName(conn, name) {
   if (typeof conn.updateProfileName !== 'function') throw new Error('updateProfileName غير متاح')
   await conn.updateProfileName(name)
+  // الاسم اللي بيظهر للناس بيطلع من creds.me.name عن طريق الـ presence، فلازم نحدّثه ونبعت presence
+  try {
+    const creds = conn.authState?.creds
+    if (creds?.me) {
+      creds.me.name = name
+      conn.ev?.emit?.('creds.update', { me: creds.me })
+    }
+    if (conn.user) conn.user.name = name
+    await conn.sendPresenceUpdate?.('available')
+  } catch (e) { console.error('[setName] presence:', e?.message) }
 }
 
 const handler = async (m, { conn, text, usedPrefix, command, isROwner }) => {
