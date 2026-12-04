@@ -33,16 +33,21 @@ function readName(file) {
   try { return String(JSON.parse(fs.readFileSync(file, 'utf8'))?.me?.name || '').trim() } catch { return '' }
 }
 
+// كل المصادر اللي ممكن يكون فيها الاسم القديم
+function allCandidates(conn) {
+  const n = numOf(conn)
+  return [
+    ['creds.bak', readName(path.join(SESSIONS, n, 'creds.json.bak'))],
+    ['creds', readName(path.join(SESSIONS, n, 'creds.json'))],
+    ['db', String(global.db?.data?.users?.[`${n}@s.whatsapp.net`]?.name || '').trim()],
+  ].filter(([, v]) => v)
+}
+
 // أول اسم مختلف عن الحالي من مصادر مختلفة
 function findOldName(conn) {
-  const n = numOf(conn)
   const cur = String(conn.user?.name || '').trim()
-  const cands = [
-    readName(path.join(SESSIONS, n, 'creds.json.bak')),
-    readName(path.join(SESSIONS, n, 'creds.json')),
-    String(global.db?.data?.users?.[`${n}@s.whatsapp.net`]?.name || '').trim(),
-  ]
-  return cands.find((x) => x && x !== cur) || ''
+  const hit = allCandidates(conn).find(([, v]) => v !== cur)
+  return hit ? hit[1] : ''
 }
 
 async function setName(conn, name) {
@@ -59,7 +64,8 @@ const handler = async (m, { conn, text, usedPrefix, command, isROwner }) => {
   if (/^(اسماء_البوتات|botnames)$/i.test(command)) {
     const lines = subs.map((c, i) => {
       const old = findOldName(c)
-      return `${i + 1}. +${numOf(c)}\n   الحالي: ${c.user?.name || '—'}\n   القديم: ${old || 'مش لاقيه ❓'}`
+      const src = allCandidates(c).map(([k, v]) => `${k}=${v}`).join(' | ') || 'لا شيء'
+      return `${i + 1}. +${numOf(c)}\n   الحالي: ${c.user?.name || '—'}\n   القديم: ${old || 'مش لاقيه ❓'}\n   المصادر: ${src}`
     })
     return m.reply(`🤖 *البوتات الفرعية (${subs.length})*\n\n${lines.join('\n\n')}\n\n` +
       `• ${usedPrefix}رجع_اسماء ← يرجّع اللي اتلقى اسمه\n• ${usedPrefix}ضبط_اسم <رقم> <الاسم> ← يدوي`)
@@ -86,14 +92,14 @@ const handler = async (m, { conn, text, usedPrefix, command, isROwner }) => {
   // ── استرجاع تلقائي
   await m.reply(`⏳ جاري استرجاع أسماء ${subs.length} بوت...`)
   let ok = 0, fail = 0
-  const missing = []
+  const missing = [], done = []
   for (const c of subs) {
     const old = findOldName(c)
     if (!old) { missing.push(numOf(c)); continue }
-    try { await setName(c, old); ok++ } catch (e) { fail++; console.error('[رجع_اسماء]', numOf(c), e?.message) }
+    try { await setName(c, old); ok++; done.push(`+${numOf(c)}: ${c.user?.name || '—'} ← ${old}`) } catch (e) { fail++; console.error('[رجع_اسماء]', numOf(c), e?.message) }
     await sleep(1500)
   }
-  let msg = `✅ اترجّع: ${ok}`
+  let msg = `✅ اترجّع: ${ok}` + (done.length ? '\n' + done.join('\n') : '')
   if (fail) msg += `\n❌ فشل: ${fail}`
   if (missing.length) {
     msg += `\n❓ ماتلقاش اسمهم القديم (${missing.length}):\n${missing.map((x) => '+' + x).join('\n')}\n\n` +
